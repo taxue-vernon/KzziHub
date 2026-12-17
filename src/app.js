@@ -2024,12 +2024,46 @@ class KzziMHubApp {
     this.inspector.setProbeState({ busy: true, result: L(this.lang, "insp_probe_running") });
     try {
       const res = await this.protocol.probeExperimentalReadback();
-      const fmt = (item) => !item ? "—" : item.supported
-        ? `${item.cmdHex} ✓ ${item.bytesLen}B (${item.nonZeroCount} non-zero) [${item.sampleHex}]`
-        : `${item.cmdHex} ✕ ${item.error || "all-zero"}`;
-      const summary = `${(res?.transport || "").toUpperCase()} · Keymap: ${fmt(res?.keymap)} | Macro: ${fmt(res?.macro)}`;
-      this.inspector.setProbeState({ busy: false, result: summary });
-      this.showToast(L(this.lang, "insp_probe_done").replace("{summary}", summary), "info", { duration: 6000 });
+      const fmtItem = (label, item, baseTag = null) => {
+        if (!item) return null;
+        const head = `${label} (${item.cmdHex} ${item.argDesc || ""})`.trim();
+        if (item.error) return `${head}: ✕ ${item.error}`;
+        const meta = [];
+        if (item.totalPkts != null) meta.push(`${item.totalPkts}p`);
+        if (item.attempts > 1) meta.push(`try=${item.attempts}`);
+        if (item.rxSubCmd != null) meta.push(`rxSub=${item.rxSubCmd}`);
+        if (item.nonZeroDwords != null) meta.push(`${item.nonZeroDwords} keys`);
+        else meta.push(`nz=${item.nonZeroCount}`);
+        if (item.ffCount > 0) meta.push(`ff=${item.ffCount}`);
+        if (item.sameAsBase === true && baseTag) meta.push(`=${baseTag}`);
+        if (item.sameAsBase === false && baseTag) {
+          meta.push(item.diffDwords != null ? `≠${baseTag}(${item.diffDwords}diff)` : `≠${baseTag}`);
+        }
+        if (item.macroCount != null) {
+          meta.push(`macros=${item.macroCount}${item.macroNames?.length ? `[${item.macroNames.join(",")}]` : ""}`);
+        }
+        const parts = [`${head}: ${item.supported ? "✓" : "○"} ${item.bytesLen}B (${meta.join(", ")})`];
+        if (item.sampleKeys) parts.push(`keys: ${item.sampleKeys}`);
+        if (!item.sampleKeys || item.sameAsBase !== true) {
+          if (item.sampleHex) parts.push(`hex: ${item.sampleHex}`);
+        }
+        return parts.join(" | ");
+      };
+      const lines = [
+        `[${(res?.transport || "").toUpperCase()} Readback Probe]`,
+        fmtItem("Keymap L0", res?.keymap),
+        fmtItem("Keymap Hi", res?.keymapHi, "L0"),
+        fmtItem("Keymap Lo", res?.keymapLo, "L0"),
+        fmtItem("Keymap B5", res?.keymapB5, "L0"),
+        fmtItem("CustomRGB", res?.customRgb),
+        fmtItem("Macro  B0", res?.macro),
+        fmtItem("Macro  B1", res?.macroB1, "B0"),
+        fmtItem("Palette  ", res?.palette),
+      ].filter(Boolean);
+      const report = lines.join("\n");
+      this.inspector.setProbeState({ busy: false, result: report });
+      const shortSummary = `${(res?.transport || "").toUpperCase()} · Keymap ${res?.keymap?.supported ? "✓" : "✕"} · RGB ${res?.customRgb?.supported ? "✓" : "✕"} · Macro ${res?.macro?.supported ? "✓" : "✕"}`;
+      this.showToast(L(this.lang, "insp_probe_done").replace("{summary}", shortSummary), "info", { duration: 5000 });
     } catch (error) {
       const msg = error?.message || String(error);
       this.inspector.setProbeState({ busy: false, result: msg });

@@ -20,6 +20,7 @@ import {
   K68_RGB_ORDER,
   HW_MATRIX_KEY_COUNT,
   HW_MATRIX_BYTE_LENGTH,
+  HW_CUSTOM_RGB_BYTE_LENGTH,
   HW_CONFIG128_BYTE_LENGTH,
   DEFAULT_MODE_PALETTE_7,
   resolvePidFromPsd,
@@ -28,10 +29,12 @@ import {
 } from "./constants.js";
 import {
   encodeBindingToHwDword,
+  decodeHwDwordToBinding,
   buildLayerMatrixBuffer,
 } from "./actions.js";
 import {
   compileMacroBufferG5,
+  decompileMacroBufferG5,
   compileMacroBufferRkkb,
 } from "./macro.js";
 import {
@@ -58,6 +61,72 @@ import { VirtualKzziDevice } from "./virtualDevice.js";
 
 function equalBytes(a, b) {
   return a != null && b != null && a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+function formatProbeBindingShort(binding, dword) {
+  const u = dword >>> 0;
+  if (u === 0) return "—";
+  if (!binding) return `0x${u.toString(16).toUpperCase().padStart(8, "0")}`;
+  if (binding.type === 0x02) {
+    const vk = binding.code1 & 0xff;
+    const named = {
+      0x1b: "Esc", 0x08: "Bksp", 0x09: "Tab", 0x0d: "Enter", 0x20: "Space",
+      0x2d: "Ins", 0x2e: "Del", 0x21: "PgUp", 0x22: "PgDn", 0x23: "End", 0x24: "Home",
+      0xa0: "LShift", 0xa1: "RShift", 0xa2: "LCtrl", 0xa3: "RCtrl",
+      0xa4: "LAlt", 0xa5: "RAlt", 0x5b: "LWin", 0x5c: "RWin",
+      0xfa: "FN1", 0xfb: "FN2", 0xc0: "`~",
+    };
+    if (named[vk]) return named[vk];
+    if (vk >= 0x30 && vk <= 0x39) return String.fromCharCode(vk);
+    if (vk >= 0x41 && vk <= 0x5a) return String.fromCharCode(vk);
+    if (vk >= 0x70 && vk <= 0x87) return `F${vk - 0x6f}`;
+    return `VK:0x${vk.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  if (binding.type === 0x09 && binding.code1 === 0x01) {
+    const c2 = binding.code2 >>> 0;
+    const sys = {
+      0x07000001: "WinLk", 0x07000004: "Reset", 0x07000005: "BT1", 0x07000006: "BT2",
+      0x07000007: "BT3", 0x07000008: "2.4G", 0x07000020: "Win", 0x07000021: "Mac",
+      0x07000022: "SideLED", 0x07000023: "SideClr", 0x07000024: "Bat", 0x07000025: "Num/F",
+    };
+    if (sys[c2]) return sys[c2];
+    return `0x${c2.toString(16).toUpperCase().padStart(8, "0")}`;
+  }
+  if (binding.type === 0x0a) {
+    const idx = ((binding.code2 ?? 0) & 0xff) || binding.code1 || 1;
+    return `M#${idx}`;
+  }
+  if (binding.type === 0x01) return `Mouse:0x${(binding.code1 & 0xff).toString(16).toUpperCase()}`;
+  return `0x${u.toString(16).toUpperCase().padStart(8, "0")}`;
+}
+
+function summarizeProbeMatrix(bytes, layout, fwType = 1, compareTo = null) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let nonZeroDwords = 0;
+  let diffDwords = compareTo ? 0 : null;
+  const cmpView = compareTo ? new DataView(compareTo.buffer, compareTo.byteOffset, compareTo.byteLength) : null;
+  const maxEntries = Math.min(HW_MATRIX_KEY_COUNT, Math.floor(bytes.length / 4));
+  for (let i = 0; i < maxEntries; i++) {
+    const dw = view.getUint32(i * 4, true);
+    if (dw !== 0) nonZeroDwords++;
+    if (cmpView && dw !== cmpView.getUint32(i * 4, true)) diffDwords++;
+  }
+  const sampleSlots = [0, 1, 14, 15, 55, 60];
+  const sampleKeys = [];
+  for (const slotIdx of sampleSlots) {
+    const keyDef = layout?.keys?.[slotIdx];
+    if (!keyDef || keyDef.matrixIndex * 4 + 4 > bytes.length) continue;
+    const dw = view.getUint32(keyDef.matrixIndex * 4, true);
+    const decoded = decodeHwDwordToBinding(dw, fwType);
+    const keyTag = keyDef.shortLabel || keyDef.label || `K${slotIdx + 1}`;
+    sampleKeys.push(`${keyTag}=${formatProbeBindingShort(decoded, dw)}`);
+  }
+  return {
+    nonZeroDwords,
+    sameAsBase: compareTo ? diffDwords === 0 : null,
+    diffDwords,
+    sampleKeys: sampleKeys.join(" "),
+  };
 }
 
 const LIGHTING_SELECTION_FIELDS = [
@@ -1277,10 +1346,11 @@ export class KzziHidClient {
   }
 
   /**
-   * Safe read-only diagnostic probe for undocumented keymap/macro read-back opcodes:
-   *  - Wired G5:    `0x83` (suspected READ_KEY_MATRIX, L0 504B) & `0x85` (suspected READ_MACRO, 64B header)
-   *  - Wireless 2.4G: `0x41` (suspected READ_KEY_MATRIX, L0 504B) & `0x43` (suspected READ_MACRO, 64B header)
-   * Performs zero writes, uses single-shot `maxRetries: 0` with short timeout, and logs raw packets to Inspector.
+   * Safe read-only diagnostic probe for undocumented keymap/macro/RGB/palette read-back opcodes:
+   *  - Wireless 2.4G: `0x41` (Keymap L0 + argByte4 0x10/0x01 layer-addressing check), `0x42` (Custom RGB),
+   *                   `0x43` (Macro B0 & B1), `0x49` (Palette)
+   *  - Wired G5:      `0x83` (Keymap L0/L1), `0x86` (Custom RGB), `0x85` (Macro), `0x8A` (Palette)
+   * Performs zero writes, heals 2.4G RF packet drops across retries, and decodes sample matrix entries.
    */
   async probeExperimentalReadback() {
     return this._enqueue(async () => {
@@ -1288,43 +1358,220 @@ export class KzziHidClient {
         return { transport: this.transport?.mode || "none", keymap: null, macro: null };
       }
       const isW = this.isWireless;
-      const probes = isW
-        ? [
-            { kind: "keymap", cmd: 0x41, len: HW_MATRIX_BYTE_LENGTH, opts: { argByte4: 0x00, maxRetries: 0, timeoutMs: 320, label: "PROBE_W24G_READ_KEYMAP_0x41" } },
-            { kind: "macro", cmd: 0x43, len: 64, opts: { argByte4: 0x00, maxRetries: 0, timeoutMs: 320, label: "PROBE_W24G_READ_MACRO_0x43" } },
-          ]
-        : [
-            { kind: "keymap", cmd: 0x83, len: HW_MATRIX_BYTE_LENGTH, opts: { subCmd: 0x00, maxRetries: 0, verifyCmd: true, label: "PROBE_G5_READ_KEYMAP_0x83" } },
-            { kind: "macro", cmd: 0x85, len: 64, opts: { subCmd: 0x00, maxRetries: 0, verifyCmd: true, label: "PROBE_G5_READ_MACRO_0x85" } },
-          ];
+      const fast = Boolean(this.transport.fastTiming);
+      const timeoutMs = fast ? 30 : 450;
+      const gapMs = fast ? 0 : 50;
+      const layout = this._getEffectiveLayout();
+      const fwType = this.fwType ?? 1;
+      const pause = () => (gapMs > 0 ? new Promise((r) => setTimeout(r, gapMs)) : Promise.resolve());
 
-      const results = { transport: isW ? "24g" : "usb" };
-      for (const p of probes) {
-        const cmdHex = `0x${p.cmd.toString(16).toUpperCase().padStart(2, "0")}`;
+      const runOne = async ({ cmd, len, argDesc, opts, kind, baseBuf = null }) => {
+        const cmdHex = `0x${cmd.toString(16).toUpperCase().padStart(2, "0")}`;
         try {
-          const rx = await this.transport.read(p.cmd, p.len, p.opts);
+          const rx = await this.transport.read(cmd, len, opts);
           let nonZeroCount = 0;
-          for (let i = 0; i < rx.length; i++) if (rx[i] !== 0) nonZeroCount++;
+          let ffCount = 0;
+          for (let i = 0; i < rx.length; i++) {
+            if (rx[i] !== 0) nonZeroCount++;
+            if (rx[i] === 0xff) ffCount++;
+          }
           const sampleHex = Array.from(rx.subarray(0, 16), (b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
-          results[p.kind] = {
+          const meta = rx._meta || {};
+          const entry = {
             cmdHex,
+            argDesc,
             supported: nonZeroCount > 0,
             bytesLen: rx.length,
             nonZeroCount,
+            ffCount,
+            totalPkts: meta.totalPkts ?? null,
+            rxSubCmd: meta.subCmd ?? null,
+            attempts: meta.attempts ?? 1,
             sampleHex,
             error: null,
           };
+          if (kind === "matrix") {
+            Object.assign(entry, summarizeProbeMatrix(rx, layout, fwType, baseBuf));
+          } else if (kind === "macro") {
+            const parsed = decompileMacroBufferG5(rx);
+            entry.macroCount = parsed.length;
+            entry.macroNames = parsed.slice(0, 4).map((m) => m.name);
+            if (baseBuf) {
+              entry.sameAsBase = equalBytes(rx, baseBuf);
+            }
+          }
+          return { entry, raw: rx };
         } catch (err) {
-          results[p.kind] = {
-            cmdHex,
-            supported: false,
-            bytesLen: 0,
-            nonZeroCount: 0,
-            sampleHex: "",
-            error: err?.message || String(err),
+          return {
+            entry: {
+              cmdHex,
+              argDesc,
+              supported: false,
+              bytesLen: 0,
+              nonZeroCount: 0,
+              ffCount: 0,
+              totalPkts: null,
+              rxSubCmd: null,
+              attempts: 0,
+              sampleHex: "",
+              error: err?.message || String(err),
+            },
+            raw: null,
           };
         }
+      };
+
+      const results = { transport: isW ? "24g" : "usb" };
+      const wOpts = (label, argByte4 = 0x00, reqByte5 = 0x00) => ({
+        argByte4,
+        reqByte5,
+        maxRetries: 4,
+        maxEmptyRetries: 1,
+        timeoutMs,
+        label,
+      });
+      const g5Opts = (label, subCmd = 0x00) => ({
+        subCmd,
+        maxRetries: 0,
+        verifyCmd: true,
+        label,
+      });
+
+      if (isW) {
+        const l0 = await runOne({
+          cmd: 0x41,
+          len: HW_MATRIX_BYTE_LENGTH,
+          argDesc: "arg=0x00",
+          opts: wOpts("PROBE_W24G_KEYMAP_L0_0x41", 0x00),
+          kind: "matrix",
+        });
+        results.keymap = l0.entry;
+
+        await pause();
+        const l1Hi = await runOne({
+          cmd: 0x41,
+          len: HW_MATRIX_BYTE_LENGTH,
+          argDesc: "arg=0x10",
+          opts: wOpts("PROBE_W24G_KEYMAP_HI_0x41", 0x10),
+          kind: "matrix",
+          baseBuf: l0.raw,
+        });
+        results.keymapHi = l1Hi.entry;
+
+        await pause();
+        const l1Lo = await runOne({
+          cmd: 0x41,
+          len: HW_MATRIX_BYTE_LENGTH,
+          argDesc: "arg=0x01",
+          opts: wOpts("PROBE_W24G_KEYMAP_LO_0x41", 0x01),
+          kind: "matrix",
+          baseBuf: l0.raw,
+        });
+        results.keymapLo = l1Lo.entry;
+
+        if (l0.raw && l1Hi.entry.sameAsBase && l1Lo.entry.sameAsBase) {
+          await pause();
+          const l1B5 = await runOne({
+            cmd: 0x41,
+            len: HW_MATRIX_BYTE_LENGTH,
+            argDesc: "b5=0x01",
+            opts: wOpts("PROBE_W24G_KEYMAP_B5_0x41", 0x00, 0x01),
+            kind: "matrix",
+            baseBuf: l0.raw,
+          });
+          results.keymapB5 = l1B5.entry;
+        }
+
+        await pause();
+        const rgb = await runOne({
+          cmd: 0x42,
+          len: HW_CUSTOM_RGB_BYTE_LENGTH,
+          argDesc: "arg=0x00",
+          opts: wOpts("PROBE_W24G_CUSTOM_RGB_0x42", 0x00),
+          kind: "raw",
+        });
+        results.customRgb = rgb.entry;
+
+        await pause();
+        const m0 = await runOne({
+          cmd: 0x43,
+          len: 512,
+          argDesc: "arg=0x00",
+          opts: wOpts("PROBE_W24G_MACRO_B0_0x43", 0x00),
+          kind: "macro",
+        });
+        results.macro = m0.entry;
+
+        if (m0.raw) {
+          await pause();
+          const m1 = await runOne({
+            cmd: 0x43,
+            len: 512,
+            argDesc: "arg=0x10",
+            opts: wOpts("PROBE_W24G_MACRO_B1_0x43", 0x10),
+            kind: "macro",
+            baseBuf: m0.raw,
+          });
+          results.macroB1 = m1.entry;
+        }
+
+        await pause();
+        const pal = await runOne({
+          cmd: 0x49,
+          len: 420,
+          argDesc: "arg=0x00",
+          opts: wOpts("PROBE_W24G_PALETTE_0x49", 0x00),
+          kind: "raw",
+        });
+        results.palette = pal.entry;
+      } else {
+        const l0 = await runOne({
+          cmd: 0x83,
+          len: HW_MATRIX_BYTE_LENGTH,
+          argDesc: "sub=0",
+          opts: g5Opts("PROBE_G5_KEYMAP_L0_0x83", 0x00),
+          kind: "matrix",
+        });
+        results.keymap = l0.entry;
+
+        const l1 = await runOne({
+          cmd: 0x83,
+          len: HW_MATRIX_BYTE_LENGTH,
+          argDesc: "sub=1",
+          opts: g5Opts("PROBE_G5_KEYMAP_L1_0x83", 0x01),
+          kind: "matrix",
+          baseBuf: l0.raw,
+        });
+        results.keymapHi = l1.entry;
+
+        const rgb = await runOne({
+          cmd: 0x86,
+          len: HW_CUSTOM_RGB_BYTE_LENGTH,
+          argDesc: "sub=0",
+          opts: g5Opts("PROBE_G5_CUSTOM_RGB_0x86", 0x00),
+          kind: "raw",
+        });
+        results.customRgb = rgb.entry;
+
+        const m0 = await runOne({
+          cmd: 0x85,
+          len: 512,
+          argDesc: "sub=0",
+          opts: g5Opts("PROBE_G5_MACRO_0x85", 0x00),
+          kind: "macro",
+        });
+        results.macro = m0.entry;
+
+        const pal = await runOne({
+          cmd: 0x8a,
+          len: 420,
+          argDesc: "sub=0",
+          opts: g5Opts("PROBE_G5_PALETTE_0x8A", 0x00),
+          kind: "raw",
+        });
+        results.palette = pal.entry;
       }
+
       return results;
     }, { phase: "reading" });
   }

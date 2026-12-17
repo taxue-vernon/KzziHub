@@ -1121,7 +1121,27 @@ button.kb-key:active,
 .baseline-modal-actions { display: grid; gap: 8px; margin-top: 14px; }
 .baseline-modal-actions .btn { width: 100%; justify-content: center; }
 
-.inspector-probe-banner { padding: 7px 12px; border-bottom: 1px solid var(--border-subtle); background: var(--accent-soft); color: var(--accent-deep); font-size: 11px; overflow-wrap: anywhere; }
+.inspector-probe-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  max-height: 150px;
+  overflow: auto;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+.probe-report-pre {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
 
 .kb-viewport { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .landing-card .landing-connect { min-height: 47px; padding-inline: 18px; }

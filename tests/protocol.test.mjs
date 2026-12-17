@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {
   KzziHidClient,
   VirtualKzziDevice,
+  Wireless3632Transport,
+  computeWirelessChecksum,
   encodeBindingToHwDword,
   decodeHwDwordToBinding,
   buildLayerMatrixBuffer,
@@ -178,4 +180,72 @@ test("KzziHidClient skips auto battery probe on K68, skips PSD on wake, and patc
   assert.equal(probeUsb.keymap.cmdHex, "0x83");
   assert.equal(probeUsb.macro.cmdHex, "0x85");
   await client.disconnect();
+});
+
+test("Wireless3632Transport.read heals 2.4G RF drops & bad checksums across retries and fast-fails empty reads", async () => {
+  const expected = new Uint8Array(504);
+  for (let i = 0; i < expected.length; i++) expected[i] = (i * 37 + 11) & 0xff;
+
+  const listeners = new Set();
+  let reqCount = 0;
+  let emptyReqCount = 0;
+
+  const mockHid = {
+    opened: true,
+    async open() { this.opened = true; },
+    async close() {},
+    addEventListener(type, fn) { if (type === "inputreport") listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === "inputreport") listeners.delete(fn); },
+    async sendReport(reportId, data) {
+      const cmd = data[0];
+      if (cmd === 0x49) {
+        emptyReqCount++;
+        return; // Simulate unsupported opcode -> 0 packets returned
+      }
+      const attempt = reqCount++;
+      const totalPkts = 36;
+      for (let i = 0; i < totalPkts; i++) {
+        // Attempt 0 drops packets 15 and 29 (mirroring real K68 34/36 capture)
+        if (attempt === 0 && (i === 15 || i === 29)) continue;
+        // Attempt 1 drops packet 5 and also corrupts checksum on packet 10
+        if (attempt === 1 && i === 5) continue;
+        const frame20 = new Uint8Array(20);
+        frame20[0] = 0x13;
+        frame20[1] = cmd;
+        frame20[2] = totalPkts;
+        frame20[3] = i;
+        frame20[4] = (0x01 << 4) | 14; // subCmd = 1, chunkLen = 14
+        frame20.set(expected.subarray(i * 14, i * 14 + 14), 5);
+        frame20[19] = computeWirelessChecksum(frame20);
+        if (attempt === 1 && i === 10) frame20[19] ^= 0xff; // corrupted checksum
+        const payload19 = frame20.subarray(1);
+        queueMicrotask(() => {
+          const dv = new DataView(payload19.buffer, payload19.byteOffset, payload19.byteLength);
+          for (const fn of listeners) fn({ reportId: 0x13, data: dv });
+        });
+      }
+    },
+  };
+
+  const transport = new Wireless3632Transport(mockHid, { fastTiming: true });
+  await transport.open();
+
+  const recovered = await transport.read(0x41, 504, {
+    argByte4: 0x10,
+    maxRetries: 4,
+    maxEmptyRetries: 1,
+    timeoutMs: 80,
+  });
+  assert.deepEqual(Array.from(recovered), Array.from(expected), "Recovered 504B matrix must match byte-for-byte");
+  assert.equal(recovered._meta.attempts, 2);
+  assert.equal(recovered._meta.totalPkts, 36);
+  assert.equal(recovered._meta.subCmd, 1);
+
+  await assert.rejects(
+    () => transport.read(0x49, 420, { maxRetries: 4, maxEmptyRetries: 1, timeoutMs: 25 }),
+    /W3632_TIMEOUT/
+  );
+  assert.equal(emptyReqCount, 2, "maxEmptyRetries=1 must stop after 2 attempts when 0 packets arrive");
+
+  await transport.close();
 });

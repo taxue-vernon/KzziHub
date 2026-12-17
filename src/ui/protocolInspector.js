@@ -84,7 +84,10 @@ export class ProtocolInspector {
             <button type="button" class="btn btn-ghost btn-xs" data-inspect="close" aria-label="${L("insp_close")}">×</button>
           </div>
         </div>
-        ${this.probeResult ? `<div class="inspector-probe-banner mono">${escapeHtml(this.probeResult)}</div>` : ""}
+        ${this.probeResult ? `<div class="inspector-probe-banner">
+          <pre class="probe-report-pre mono">${escapeHtml(this.probeResult)}</pre>
+          ${this.probeBusy ? "" : `<button type="button" class="btn btn-outline-accent btn-xs" data-inspect="copy-probe">${L("insp_probe_copy")}</button>`}
+        </div>` : ""}
         <div class="inspector-split">
           <div class="packet-table-wrap">
             ${list.length ? `<table class="packet-table">
@@ -130,6 +133,13 @@ export class ProtocolInspector {
         this.callbacks.onCloseDrawer();
       } else if (button?.dataset.inspect === "probe") {
         this.callbacks.onProbeReadback?.();
+      } else if (button?.dataset.inspect === "copy-probe" && this.probeResult) {
+        try {
+          await navigator.clipboard.writeText(this.probeResult);
+          this.callbacks.onToast(L("insp_probe_copied"));
+        } catch {
+          this.callbacks.onToast(L("insp_copy_error"));
+        }
       } else if (button?.dataset.inspect === "clear") {
         this.packets = [];
         this.selectedId = null;

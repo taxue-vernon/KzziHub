@@ -578,7 +578,7 @@ export class Wireless3632Transport {
       waiter.resolve(frame20);
     } else {
       this._rxQueue.push(frame20);
-      if (this._rxQueue.length > 64) this._rxQueue.shift();
+      if (this._rxQueue.length > 128) this._rxQueue.shift();
     }
   }
 
@@ -785,13 +785,39 @@ export class Wireless3632Transport {
    *  - `0x00` for `READ_ONLINE` (`cmd = 0x07`) -> `[0x13, 0x07, 0x01, 0x00, 0x00, 0..0, 0x1B]`
    *  - `0x00` for `READ_LED_CONFIG` (`cmd = 0x44`, 128B) & `READ_BATTERY` (`cmd = 0x4A`, 2B).
    */
-  async read(cmdId, expectedLen, { argByte4 = 0x00, label = null, maxRetries = 2, timeoutMs = this.ackTimeoutMs, onProgress = this.onProgress } = {}) {
+  async read(
+    cmdId,
+    expectedLen,
+    {
+      argByte4 = 0x00,
+      reqByte5 = 0x00,
+      label = null,
+      maxRetries = 2,
+      maxEmptyRetries = null,
+      timeoutMs = this.ackTimeoutMs,
+      onProgress = this.onProgress,
+    } = {}
+  ) {
     const targetLen = Math.max(1, Number(expectedLen) || 1);
     const cmdTitle = label || W3632_CMD_NAMES[cmdId] || `W24G_READ_${formatHexByte(cmdId)}`;
     let lastErr = null;
 
+    // Preserve checksum-verified packets across retries so 1-2 RF drops in a 36/37-packet
+    // un-ACKed burst are seamlessly healed by the next attempt without losing earlier chunks.
+    const out = new Uint8Array(targetLen);
+    const seenIndices = new Set();
+    let expectedTotalPkts = null;
+    let firstSubCmd = null;
+
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      reportProgress(onProgress, "read", cmdId, cmdTitle, 0, Math.ceil(targetLen / HID_COLLECTION.W3632_CHUNK_PAYLOAD_BYTES));
+      reportProgress(
+        onProgress,
+        "read",
+        cmdId,
+        cmdTitle,
+        seenIndices.size,
+        expectedTotalPkts ?? Math.ceil(targetLen / HID_COLLECTION.W3632_CHUNK_PAYLOAD_BYTES)
+      );
       this._acceptResponses = true;
       try {
         const req20 = new Uint8Array(20);
@@ -800,63 +826,86 @@ export class Wireless3632Transport {
         req20[2] = 0x01;
         req20[3] = 0x00;
         req20[4] = argByte4 & 0xff;
+        req20[5] = reqByte5 & 0xff;
 
-        await this._sendFrame20(req20, `${cmdTitle} [Req]`, { cmdId, argByte4, expectedLen: targetLen });
+        await this._sendFrame20(req20, `${cmdTitle} [Req]`, {
+          cmdId,
+          argByte4,
+          ...(reqByte5 ? { reqByte5 } : {}),
+          expectedLen: targetLen,
+          attempt,
+        });
 
-        const out = new Uint8Array(targetLen);
-        const seenIndices = new Set();
-        let writeCursor = 0;
-        let totalPkts = 1;
-
+        let attemptLastIdx = -1;
         while (true) {
           const rx = await this._waitForCmdPacket(cmdId, timeoutMs);
           this._emit({
             dir: "RX",
             reportType: "Input",
             reportId: 0x13,
-            commandName: `${cmdTitle} [Resp ${ (rx[3] & 0xff) + 1 }/${ (rx[2] & 0x7f) || 1 }]`,
+            commandName: `${cmdTitle} [Resp ${(rx[3] & 0xff) + 1}/${(rx[2] & 0x7f) || 1}]`,
             checksum: formatHexByte(rx[19]),
             bytes: rx,
-            meta: { cmdId: rx[1], totalPkts: rx[2] & 0x7f, pktIdx: rx[3] },
+            meta: { cmdId: rx[1], totalPkts: rx[2] & 0x7f, pktIdx: rx[3], subCmd: (rx[4] >>> 4) & 0x0f },
           });
 
           if ((rx[1] & 0x80) !== 0 || (rx[2] & 0x80) !== 0) {
             throw new Error(`W3632_READ_CRC_ERR cmd=${formatHexByte(cmdId)}`);
           }
-
-          totalPkts = Math.max(1, rx[2] & 0x7f);
-          const pktIdx = rx[3] & 0xff;
-          if (pktIdx >= totalPkts) throw new Error(`W3632_PACKAGE_INDEX ${pktIdx}/${totalPkts}`);
-          if (seenIndices.has(pktIdx)) {
+          if (computeWirelessChecksum(rx) !== rx[19]) {
             continue;
           }
-          seenIndices.add(pktIdx);
 
-          let chunkLen = rx[4] & 0x0f;
-          if (chunkLen === 0 || chunkLen > 14) {
-            chunkLen = Math.min(14, targetLen - writeCursor);
+          const totalPkts = Math.max(1, rx[2] & 0x7f);
+          const pktIdx = rx[3] & 0xff;
+          if (pktIdx >= totalPkts) throw new Error(`W3632_PACKAGE_INDEX ${pktIdx}/${totalPkts}`);
+          if (expectedTotalPkts == null) {
+            expectedTotalPkts = totalPkts;
+            firstSubCmd = (rx[4] >>> 4) & 0x0f;
+          } else if (expectedTotalPkts !== totalPkts) {
+            expectedTotalPkts = totalPkts;
+            seenIndices.clear();
+            out.fill(0);
           }
-          const copyLen = Math.max(0, Math.min(chunkLen, targetLen - writeCursor));
-          if (copyLen > 0) {
-            out.set(rx.subarray(5, 5 + copyLen), writeCursor);
-            writeCursor += copyLen;
-          }
-          reportProgress(onProgress, "read", cmdId, cmdTitle, seenIndices.size, totalPkts);
 
-          if (pktIdx >= totalPkts - 1) {
-            if (seenIndices.size < totalPkts) {
-              throw new Error(`W3632_PACKAGE_LEAK got=${seenIndices.size}/${totalPkts}`);
+          if (!seenIndices.has(pktIdx)) {
+            const offset = pktIdx * HID_COLLECTION.W3632_CHUNK_PAYLOAD_BYTES;
+            let chunkLen = rx[4] & 0x0f;
+            if (chunkLen === 0 || chunkLen > 14) {
+              chunkLen = Math.min(14, Math.max(0, targetLen - offset));
             }
-            return out;
+            const copyLen = Math.max(0, Math.min(chunkLen, 14, targetLen - offset));
+            if (copyLen > 0) {
+              out.set(rx.subarray(5, 5 + copyLen), offset);
+            }
+            seenIndices.add(pktIdx);
+            reportProgress(onProgress, "read", cmdId, cmdTitle, seenIndices.size, expectedTotalPkts);
+          }
+
+          attemptLastIdx = Math.max(attemptLastIdx, pktIdx);
+          if (pktIdx >= expectedTotalPkts - 1) {
+            if (seenIndices.size >= expectedTotalPkts) {
+              out._meta = { totalPkts: expectedTotalPkts, subCmd: firstSubCmd, attempts: attempt + 1 };
+              return out;
+            }
+            throw new Error(`W3632_PACKAGE_LEAK got=${seenIndices.size}/${expectedTotalPkts}`);
           }
         }
       } catch (err) {
         lastErr = err;
+        // If we already healed every packet before a trailing timeout, succeed cleanly!
+        if (expectedTotalPkts != null && seenIndices.size >= expectedTotalPkts) {
+          out._meta = { totalPkts: expectedTotalPkts, subCmd: firstSubCmd, attempts: attempt + 1 };
+          return out;
+        }
       } finally {
         this._endResponseWindow();
       }
+      if (maxEmptyRetries != null && seenIndices.size === 0 && attempt >= maxEmptyRetries) {
+        break;
+      }
       if (!this.fastTiming && attempt < maxRetries) {
-        await sleepMs(60);
+        await sleepMs(90);
       }
     }
 
