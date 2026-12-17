@@ -706,11 +706,30 @@ button:disabled, input:disabled, select:disabled { opacity: .46; cursor: default
   position: absolute;
   inset: 1px 0 0;
   border-radius: inherit;
-  box-shadow: 0 1px 7px 1px var(--rgb-glow), inset 0 -3px 2px var(--rgb-glow);
+  box-shadow: 0 1px 8px 1.5px var(--rgb-glow), inset 0 -3px 3px var(--rgb-glow);
   pointer-events: none;
 }
+.kb-key.has-rgb .kb-key-top::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: var(--rgb-tint, transparent);
+  pointer-events: none;
+  transition: background 60ms linear;
+}
+.kb-key-legend, .kb-key-sub { position: relative; z-index: 1; }
 button.kb-key:hover { z-index: 4; transform: translateY(-1.5px); }
-button.kb-key:active { transform: translateY(1px); }
+button.kb-key:active,
+.kb-key.is-pressed {
+  z-index: 6;
+  transform: translateY(1.8px) scale(0.982);
+}
+.kb-key.is-pressed .kb-key-top {
+  inset: 2px 1px 2px;
+  box-shadow: inset 0 0 0 1.5px var(--rgb-glow, var(--accent-border));
+}
 .kb-key:is(.is-selected, .is-paint-selected) {
   z-index: 5;
   box-shadow: 0 0 0 2px var(--cap-selection), 0 0 13px var(--cap-selected-glow), var(--cap-shade);

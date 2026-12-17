@@ -57,7 +57,7 @@
 
 - **Multi-OS & Multi-Layer Keymaps**: Dedicated **Win / Mac** layouts with **Base, FN1, FN2, and Tap** layers, 104-key visual picker, live key capture, combo builder, and strict Win/Mac shortcut separation.
 - **Accidental `Fn+Ctrl` F-Row Lock Guard**: Off by default to prevent `Ctrl+Fn+Esc` mis-triggers, with a safe two-way toggle that checks F-row lock state before disabling plus one-click number-row recovery.
-- **Full RGB Lighting & Per-Key Painter**: All 19 K68 lighting effects with live 60 fps canvas preview, 7-color palette sync, and brush / box-select / eraser per-key RGB painter.
+- **Full RGB Lighting & Live Keypress Sync**: All 19 K68 lighting effects with 60 fps canvas preview, 7-color palette sync, per-key RGB painter, and real-time physical keydown/keyup tracking on both Keymap and Lighting tabs—animating keycap depression and reactive RGB effects (Flash Away, Ripple, Row Reaction, Shadow Disappear) in sync with your physical keyboard.
 - **Hardware Macro Studio (4096 B Capacity Guard)**: Keystroke recorder, timeline editor, 700 ms write debouncing, and real-time 4096-byte onboard memory meter preventing silent macro truncation.
 - **Auto-Sync & Safety Net**: First-connect keymap baseline confirmation, 30-step `Ctrl+Z` / `Cmd+Z` undo stack, 12 rolling IndexedDB auto-snapshots, automatic write retry with backoff, `beforeunload` protection, multi-tab singleton lock, and auto-reconnect on USB/dongle replug.
 - **Backup & Protocol Inspector**: Import/export full JSON backups as well as native `pro.dct` / `effect.dse` files, plus a live HID packet inspector with safe read-only probe (`0x83 / 0x41`).

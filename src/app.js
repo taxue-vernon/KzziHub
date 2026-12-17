@@ -251,6 +251,8 @@ class KzziMHubApp {
     this.landingKeyboard = new KeyboardCanvas(this.$("landing-keyboard"), null, { decorative: true });
     this.landingKeyboard.setLayout(this.getActiveDevice(), this.getActiveLayout());
     this.kbCanvas = new KeyboardCanvas(this.$("keyboard-canvas-host"), this.$("key-tooltip"), {
+      canTrackLiveKeys: () => !this.workbench.hidden && !this.dialog.open &&
+        !this.macroPanel?.isRecording && !this.keymapPanel?.isCapturingKey,
       onSelectKey: (key) => {
         this.selectedSlotIndex = key.slotIndex;
         if (this.activeTab === "keymap") this._refreshKeymapToolbar();
@@ -1427,6 +1429,7 @@ class KzziMHubApp {
     if (changed) {
       this.macroPanel.stopRecordingIfActive();
       this.kbCanvas.finishPainting();
+      this.kbCanvas.clearPressedKeys();
     }
     if (tab !== "keymap") this.keymapPanel.cancelCapture();
     this.activeTab = tab;

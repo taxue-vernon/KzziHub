@@ -77,7 +77,9 @@ export class KeyboardCanvas {
       isOff: false,
     };
     this.customRgbByMatrix = new Map(); // matrixIndex -> '#rrggbb'
-    this.ripples = []; // [{ nx, ny, slotIndex, t0 }]
+    this.ripples = []; // [{ nx, ny, slotIndex, t0, releasedAt, hue }]
+    this.pressedSlots = new Set();
+    this._pressHueCursor = 195;
     this.devMode = false;
 
     // Key DOM element cache
@@ -96,13 +98,15 @@ export class KeyboardCanvas {
       window.addEventListener("pointerup", () => this.finishPainting());
       window.addEventListener("pointercancel", () => this.finishPainting());
       window.addEventListener("pointermove", (event) => this._handlePointerMove(event));
-      window.addEventListener("blur", () => this.finishPainting());
-      window.addEventListener("keydown", (event) => {
-        if (this.mode !== "lighting" || !this.frameVisible || this.painterEnabled || event.repeat ||
-            event.target.closest?.("input, select, textarea, [contenteditable]")) return;
-        const key = this.layout?.keys.find((entry) => entry.code === event.code);
-        if (key) this.triggerRippleAtSlot(key.slotIndex);
+      window.addEventListener("blur", () => {
+        this.finishPainting();
+        this.clearPressedKeys();
       });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) this.clearPressedKeys();
+      });
+      window.addEventListener("keydown", (event) => this._handlePhysicalKeyDown(event), true);
+      window.addEventListener("keyup", (event) => this._handlePhysicalKeyUp(event), true);
       this.startRgbLoop();
     }
   }
@@ -150,11 +154,86 @@ export class KeyboardCanvas {
     }
   }
 
-  triggerRippleAtSlot(slotIndex) {
+  _resolveKeyByEvent(event) {
+    const keys = this.layout?.keys;
+    if (!keys?.length) return null;
+    if (event.code) {
+      const byCode = keys.find((entry) => entry.code === event.code);
+      if (byCode) return byCode;
+    }
+    if (event.keyCode) {
+      const byVk = keys.find((entry) => entry.vkCode === event.keyCode);
+      if (byVk) return byVk;
+    }
+    return null;
+  }
+
+  _canTrackPhysicalEvent(event) {
+    if (!this.frameVisible || this.painterEnabled) return false;
+    if (event.target?.closest?.("input, select, textarea, [contenteditable]")) return false;
+    if (this.callbacks.canTrackLiveKeys && !this.callbacks.canTrackLiveKeys(event)) return false;
+    return true;
+  }
+
+  _handlePhysicalKeyDown(event) {
+    if (event.repeat || !this._canTrackPhysicalEvent(event)) return;
+    const key = this._resolveKeyByEvent(event);
+    if (!key) return;
+    this.setPhysicalKeyPressed(key.slotIndex, true);
+  }
+
+  _handlePhysicalKeyUp(event) {
+    const key = this._resolveKeyByEvent(event);
+    if (!key || !this.pressedSlots.has(key.slotIndex)) return;
+    this.setPhysicalKeyPressed(key.slotIndex, false);
+  }
+
+  setPhysicalKeyPressed(slotIndex, pressed) {
+    const entry = this.keyElsBySlot.get(slotIndex);
+    const now = performance.now();
+    if (pressed) {
+      const already = this.pressedSlots.has(slotIndex);
+      this.pressedSlots.add(slotIndex);
+      if (entry) entry.btn.classList.add("is-pressed");
+      if (!already) this.triggerRippleAtSlot(slotIndex, { held: true, now });
+    } else {
+      this.pressedSlots.delete(slotIndex);
+      if (entry) entry.btn.classList.remove("is-pressed");
+      for (let i = this.ripples.length - 1; i >= 0; i--) {
+        if (this.ripples[i].slotIndex === slotIndex && this.ripples[i].releasedAt == null) {
+          this.ripples[i].releasedAt = now;
+        }
+      }
+    }
+  }
+
+  clearPressedKeys() {
+    if (!this.pressedSlots.size) return;
+    const now = performance.now();
+    for (const slotIndex of this.pressedSlots) {
+      const entry = this.keyElsBySlot.get(slotIndex);
+      if (entry) entry.btn.classList.remove("is-pressed");
+    }
+    this.pressedSlots.clear();
+    for (const press of this.ripples) {
+      if (press.releasedAt == null) press.releasedAt = now;
+    }
+  }
+
+  triggerRippleAtSlot(slotIndex, { held = false, now = performance.now() } = {}) {
     const item = this.renderItems.find((it) => it.key.slotIndex === slotIndex);
     if (item) {
-      this.ripples.push({ nx: item.nx, ny: item.ny, slotIndex, t0: performance.now() });
-      if (this.ripples.length > 8) this.ripples.shift();
+      // Golden-angle hue stepping gives each keypress a distinct vivid color in rainbow reactive modes.
+      this._pressHueCursor = (this._pressHueCursor + 137.5) % 360;
+      this.ripples.push({
+        nx: item.nx,
+        ny: item.ny,
+        slotIndex,
+        t0: now,
+        releasedAt: held ? null : now,
+        hue: this._pressHueCursor,
+      });
+      if (this.ripples.length > 18) this.ripples.shift();
     }
   }
 
@@ -700,12 +779,15 @@ export class KeyboardCanvas {
     requestAnimationFrame(tick);
   }
 
-  _setRgb(item, r, g, b, intensity) {
-    const rgb = intensity ? `rgb(${r} ${g} ${b} / ${intensity.toFixed(2)})` : "";
-    if (rgb === item.lastRgb) return;
-    item.lastRgb = rgb;
-    item.btn.classList.toggle("has-rgb", Boolean(rgb));
-    item.btn.style.setProperty("--rgb-glow", rgb);
+  _setRgb(item, r, g, b, intensity, tintAlpha = 0) {
+    const glow = intensity > 0.005 ? `rgb(${r} ${g} ${b} / ${Math.min(1, intensity).toFixed(2)})` : "";
+    const tint = tintAlpha > 0.005 ? `rgb(${r} ${g} ${b} / ${Math.min(0.45, tintAlpha).toFixed(2)})` : "";
+    const key = `${glow}|${tint}`;
+    if (key === item.lastRgb) return;
+    item.lastRgb = key;
+    item.btn.classList.toggle("has-rgb", Boolean(glow));
+    item.btn.style.setProperty("--rgb-glow", glow);
+    item.btn.style.setProperty("--rgb-tint", tint);
   }
 
   _renderRgbFrame(now) {
@@ -717,17 +799,36 @@ export class KeyboardCanvas {
     const baseRgb = hexToRgb(state.colorHex);
     const direction = state.direction === 1 || state.direction === 3 ? -1 : 1;
     const vertical = state.direction === 2 || state.direction === 3;
-    this.ripples = this.ripples.filter(({ t0 }) => now - t0 < 1400);
+    const decaySec = Math.max(0.55, 1.35 / speed);
+    this.ripples = this.ripples.filter((p) => {
+      if (p.releasedAt == null) return true;
+      const sinceRelease = (now - p.releasedAt) / 1000;
+      const sinceStart = (now - p.t0) / 1000;
+      return sinceRelease < decaySec || sinceStart < decaySec;
+    });
 
     for (let index = 0; index < this.renderItems.length; index++) {
       const item = this.renderItems[index];
+      const isHeld = this.pressedSlots.has(item.key.slotIndex);
       if (state.isOff || !brightness) {
-        this._setRgb(item, 0, 0, 0, 0);
+        if (isHeld) {
+          this._setRgb(item, 59, 130, 246, 0.45, 0.14);
+        } else {
+          this._setRgb(item, 0, 0, 0, 0, 0);
+        }
         continue;
       }
       if (state.isCustom) {
         const hex = this.customRgbByMatrix.get(item.key.matrixIndex);
-        this._setRgb(item, ...hexToRgb(hex), hex && hex.toLowerCase() !== "#000000" ? brightness * 0.6 : 0);
+        const rgb = hexToRgb(hex);
+        const hasColor = Boolean(hex && hex.toLowerCase() !== "#000000");
+        if (hasColor) {
+          this._setRgb(item, ...rgb, brightness * (isHeld ? 0.92 : 0.62), isHeld ? 0.22 : 0.08);
+        } else if (isHeld) {
+          this._setRgb(item, 59, 130, 246, 0.52, 0.16);
+        } else {
+          this._setRgb(item, 0, 0, 0, 0, 0);
+        }
         continue;
       }
 
@@ -737,6 +838,7 @@ export class KeyboardCanvas {
       const angle = Math.atan2(y - 0.5, x - 0.5);
       let hue = axis * 320 - t * 120 * direction;
       let energy = 1;
+      let reactiveTint = 0;
       switch (state.effectKind) {
         case "steady":
           hue = t * 85;
@@ -755,22 +857,50 @@ export class KeyboardCanvas {
         case "reaction": {
           const kind = state.effectKind;
           energy = kind === "shadow" ? 1 : 0;
+          let dominantWeight = 0;
+          let dominantHue = hue;
           for (const press of this.ripples) {
-            const age = Math.max(0, (now - press.t0) / 1000) * speed;
-            const fade = Math.max(0, 1 - age / 1.15);
+            const waveAge = Math.max(0, (now - press.t0) / 1000) * speed;
+            const releaseAge = press.releasedAt == null ? 0 : Math.max(0, (now - press.releasedAt) / 1000);
+            const holdFade = Math.max(0, 1 - releaseAge / decaySec);
+            const waveFade = Math.max(0, 1 - waveAge / 1.25);
             const sameKey = item.key.slotIndex === press.slotIndex;
             if (kind === "shadow") {
-              if (sameKey) energy = Math.min(energy, 1 - fade);
+              if (sameKey) {
+                const dim = press.releasedAt == null ? 1 : holdFade;
+                energy = Math.min(energy, 1 - dim);
+              }
               continue;
             }
-            let hit = sameKey ? 1 : 0;
-            if (kind === "ripple") {
+            let hit = 0;
+            let pressHue = press.hue;
+            if (kind === "flash_away") {
+              hit = sameKey ? (press.releasedAt == null ? 1 : holdFade) : 0;
+            } else if (kind === "ripple") {
               const radius = Math.hypot(x - press.nx, (y - press.ny) * 0.55);
-              hit = falloff(radius - age * 0.85, 0.18);
+              const ring = falloff(radius - waveAge * 0.9, 0.19) * waveFade;
+              const center = sameKey && press.releasedAt == null ? 1 : 0;
+              hit = Math.max(ring, center);
+              pressHue = (press.hue + radius * 160) % 360;
             } else if (kind === "reaction") {
-              hit = Math.abs(y - press.ny) < 0.09 ? 1 : 0;
+              const sameRow = Math.abs(y - press.ny) < 0.095;
+              if (sameRow) {
+                const dx = Math.abs(x - press.nx);
+                const sweep = falloff(dx - waveAge * 1.15, 0.22) * waveFade;
+                const center = sameKey && press.releasedAt == null ? 1 : 0;
+                hit = Math.max(sweep, center);
+                pressHue = (press.hue + dx * 140) % 360;
+              }
             }
-            energy = Math.max(energy, hit * fade);
+            if (hit > dominantWeight) {
+              dominantWeight = hit;
+              dominantHue = pressHue;
+            }
+            energy = Math.max(energy, hit);
+          }
+          if (kind !== "shadow" && dominantWeight > 0) {
+            hue = dominantHue;
+            reactiveTint = dominantWeight * 0.30;
           }
           break;
         }
@@ -833,7 +963,13 @@ export class KeyboardCanvas {
       }
 
       const rgb = state.rainbow ? hsvToRgb(hue, 0.89, 1) : baseRgb;
-      this._setRgb(item, ...rgb, brightness * energy * 0.62);
+      const isReactive = ["flash_away", "ripple", "reaction"].includes(state.effectKind);
+      const glowScale = isReactive ? 0.88 : (isHeld ? 0.92 : 0.62);
+      const finalEnergy = isHeld && !isReactive && state.effectKind !== "shadow" ? Math.max(energy, 0.95) : energy;
+      const tint = isReactive
+        ? reactiveTint * brightness
+        : (isHeld && state.effectKind !== "shadow" ? 0.20 * brightness : 0);
+      this._setRgb(item, ...rgb, brightness * finalEnergy * glowScale, tint);
     }
   }
 }
