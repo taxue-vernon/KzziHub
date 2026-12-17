@@ -5,7 +5,7 @@
  * Local API endpoints (`/api/*`) always bypass the cache.
  */
 
-const CACHE_NAME = "kzzihub-k68-v3";
+const CACHE_NAME = "kzzihub-k68-v4";
 const PRECACHE_URLS = [
   "./",
   "./index.html",

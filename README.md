@@ -1,60 +1,91 @@
+<div align="center">
+
+<img src="./assets/icons/icon-192.png" width="108" height="108" alt="KzziHub Logo" />
+
 # KzziHub
 
-**KzziHub** 是一款面向珂芝（KZZI）机械键盘的**跨平台 WebHID 网页配置工具与离线桌面 PWA**，无需安装官方 Windows 客户端，打开桌面版 Chrome / Edge 即可在 **Windows、macOS、Linux** 上直接配置键盘的按键映射、RGB 灯效、硬件宏与设备参数。
+---
 
-> **在线体验 / 桌面 PWA 安装**：[https://taxue-vernon.github.io/KzziHub/](https://taxue-vernon.github.io/KzziHub/)
->
-> 当前网页端已完整适配 **KZZI K68（`PID 0x0108`，67 键，`Fw=1`）**；其余 54 款珂芝机型的底层协议、灯效表与配列规范均已逆向整理至 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) 和 [`docs/ADDING_NEW_KEYBOARD.md`](docs/ADDING_NEW_KEYBOARD.md)，便于后续按文档快速扩展。
+**告别臃肿客户端，打开浏览器即刻掌控你的珂芝键盘。**
+
+**支持 2.4G / USB / 蓝牙 WebHID 直连，改键、灯效、宏自动同步，还可一键安装为离线桌面 PWA。**
+
+<p>
+  <a href="./README.md">简体中文</a> |
+  <a href="./README.en.md">English</a> |
+  <a href="https://taxue-vernon.github.io/KzziHub/">在线使用</a> |
+  <a href="./docs/PROTOCOL.md">通信协议文档</a> |
+  <a href="./docs/ADDING_NEW_KEYBOARD.md">接入新机型</a>
+</p>
+
+<p>
+  <a href="https://taxue-vernon.github.io/KzziHub/"><img src="https://img.shields.io/badge/Web%20App-KzziHub%20Live-2563eb?style=flat&logo=googlechrome&logoColor=white" alt="Web App" /></a>
+  <a href="https://github.com/taxue-vernon/KzziHub/actions/workflows/pages.yml"><img src="https://img.shields.io/github/actions/workflow/status/taxue-vernon/KzziHub/pages.yml?branch=main&label=deploy&style=flat" alt="Deploy Status" /></a>
+  <a href="https://github.com/taxue-vernon/KzziHub/stargazers"><img src="https://img.shields.io/github/stars/taxue-vernon/KzziHub?style=flat&color=eab308" alt="GitHub Stars" /></a>
+  <a href="https://github.com/taxue-vernon/KzziHub/network/members"><img src="https://img.shields.io/github/forks/taxue-vernon/KzziHub?style=flat&color=3b82f6" alt="GitHub Forks" /></a>
+  <a href="https://github.com/taxue-vernon/KzziHub/issues"><img src="https://img.shields.io/github/issues/taxue-vernon/KzziHub?style=flat&color=f59e0b" alt="GitHub Issues" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/taxue-vernon/KzziHub?style=flat&color=22c55e" alt="MIT License" /></a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-111827?style=flat" alt="Platform" />
+  <img src="https://img.shields.io/badge/WebHID-Native%20ES%20Modules-0ea5e9?style=flat&logo=javascript&logoColor=white" alt="WebHID" />
+  <img src="https://img.shields.io/badge/PWA-Offline%20Ready-6366f1?style=flat" alt="PWA Offline Ready" />
+  <img src="https://img.shields.io/badge/Keyboard-KZZI%20K68%20(0108)-7c3aed?style=flat" alt="KZZI K68" />
+  <img src="https://img.shields.io/badge/Dependencies-Zero-10b981?style=flat" alt="Zero Dependencies" />
+</p>
+
+<br />
+
+<a href="https://taxue-vernon.github.io/KzziHub/">
+  <img src="./docs/screenshots/kzzihub-preview.png" alt="KzziHub Workbench Preview" width="92%" />
+</a>
+
+</div>
+
+<br />
+
+> [!TIP]
+> **免安装客户端 & 离线可用**：使用桌面版 Chrome 或 Edge 打开 [KzziHub 在线版](https://taxue-vernon.github.io/KzziHub/) 后，点击地址栏右侧的 **安装** 图标即可把 KzziHub 装成独立窗口的桌面应用；内置 Service Worker 全量缓存，首次打开后**断网也能直接双击改键盘**。
+
+> [!NOTE]
+> 当前网页端已完整适配 **珂芝 KZZI K68（`PID 0x0108`，67 键，`Fw=1`）**；原厂客户端涵盖的其余 **54 款珂芝机型**的通信协议、灯效表与配列规范也已全部逆向整理在 [`docs/PROTOCOL.md`](./docs/PROTOCOL.md) 与 [`docs/ADDING_NEW_KEYBOARD.md`](./docs/ADDING_NEW_KEYBOARD.md) 中，方便按文档快速扩展。
 
 ---
 
-## 快速开始（免安装、免 Python）
+## 核心特性
 
-1. 使用桌面版 **Chrome** 或 **Edge** 打开在线地址：[https://taxue-vernon.github.io/KzziHub/](https://taxue-vernon.github.io/KzziHub/)
-2. **安装为桌面应用（推荐）**：点击浏览器地址栏右侧的「安装」图标，确认安装 **KzziHub**。安装后会生成桌面 / 程序坞快捷方式，以独立窗口运行，且内置离线缓存（`sw.js`），**首次打开后断网也可直接双击使用**。
-3. **连接键盘**：
-   - 支持 **2.4G 无线接收器**（`3554:FA09`）、**USB 有线**（`258A:0108`）以及兼容蓝牙 WebHID 通道；
-   - 点击 **连接我的键盘** 并在浏览器授权列表中选择 K68，连接后自动读取当前灯效与设置；
-   - 若本机正在运行官方 Windows 驱动，请先彻底退出官方客户端，避免独占 HID 接口；
-   - 暂未插键盘时也可点击 **先离线预览界面** 体验完整功能。
-
----
-
-## 核心功能
-
-### 按键设置
-- **多系统与多层映射**：支持 **Win / Mac** 双布局，以及每套布局下的 **默认层、FN1、FN2、Tap 层**；在对应层直接显示当前按键生效功能（中文界面提供 `数/F`、`锁Win`、`侧灯`、`复位`、`电量`、`亮+`/`速+` 等清晰短标签）。
-- **可视化 104 键选键器**：基础按键以标准全配列键盘排布，支持物理按键捕获、关键词搜索、组合键构建器、鼠标键、多媒体与系统办公快捷键（Win / Mac 严格隔离，互不混入）。
-- **防误触 `Fn+Ctrl` 切 F 区开关**：默认关闭以防 `Ctrl+Fn+Esc` 误切数字行；支持在设备设置中随时开启或关闭，关闭前自动检测当前是否处于 F 区锁定并提供一键恢复，避免卡死在 F1–F12。
-
-### RGB 灯效设置
-- 支持 K68 全部 **19 种灯效模式**，可实时预览并自动同步亮度、速度、方向、彩虹/单色及 7 色色板。
-- **单键自定义上色**：内置画笔、框选、橡皮擦与分区预设（全键 / WASD / 方向键 / 数字行等），停止操作 200 ms 后自动下发。
-
-### 宏管理
-- 支持实时按键录制、延时模式（真实延时 / 默认 50 ms / 固定延时）、手动插入键鼠事件、步骤排序与循环模式（次数 / 松开停止 / 任意键停止）。
-- **4096 B 硬件容量监测**：实时展示已用字节数，接近上限预警、超限时主动拦截并提示，避免超出硬件容量的宏被静默丢弃；编辑采用 700 ms 防抖合并提交，减少无线刷写耗时。
-
-### 自动同步与可靠性保障
-- **即改即存 + 实时上传进度**：无繁琐的“手动读/写”按钮，修改后自动增量同步，并在顶栏展示写入进度与耗时。
-- **首次连接基线保护**：因 K68 固件不支持读回自定义按键矩阵和宏，新浏览器首次连接实体键盘时会弹出基线确认（迁移官方 `pro.dct` / 导入备份 / 出厂默认），防止无意覆盖键盘原有改键。
-- **全局撤销与自动快照**：支持 `Ctrl+Z` / `Cmd+Z` 撤销（最多 30 步），重置本层提供提示条一键撤销；同时在浏览器 IndexedDB 自动保留最近 12 份快照，可在「设备设置 → 自动快照恢复」随时回退。
-- **防冲突与高可用**：支持写入失败自动退避重试（也可点击状态胶囊立即重试）、待写未完成时关闭页面拦截、多标签页互斥锁与一键接管、USB/2.4G 重新插拔自动重连。
-- **导入导出与协议调试**：支持备份/恢复完整 JSON 与原厂 `pro.dct` / `effect.dse`；左下角 `</>` 抽屉提供实时 HID 报文抓包、Hex 复制导出以及安全的只读回读命令探测（`0x83 / 0x41`）。
+| 模块 | 亮点说明 |
+| :--- | :--- |
+| **按键映射** | 支持 **Win / Mac** 双系统布局与 **默认层 / FN1 / FN2 / Tap** 4 层映射；直接显示当前层生效功能（中文提供 `数/F`、`锁Win`、`侧灯`、`复位`、`电量`、`亮+`/`速+` 等短标签）；内置全尺寸 104 键选键器、物理键捕获、组合键构建器与 Win/Mac 严格隔离的办公多媒体动作库。 |
+| **防误触保护** | 默认关闭原厂 `Fn + 左 Ctrl` 切换数字行 / F 区功能，避免 `Ctrl + Fn + Esc` 误触；设备设置中提供双向开关，关闭前自动检测 F 区锁定状态并支持一键恢复数字行。 |
+| **RGB 灯效** | 完整覆盖 K68 全部 **19 种灯效模式**，实时预览亮度、速度、方向、彩虹/单色及 7 色色板；自定义模式支持画笔、框选、橡皮擦与分区预设（全键 / WASD / 方向键 / 数字行）。 |
+| **硬件宏管理** | 支持实时录制、真实/默认/固定延时模式、手动插入键鼠步骤与循环方式；实时监测 **4096 B** 硬件宏容量并在超限时拦截提示，编辑采用 700 ms 防抖合并写入。 |
+| **自动同步与安全** | 连接即自动读取当前灯效与设置，修改自动增量写入并显示进度与耗时；内置 **首次连接基线确认**、**`Ctrl+Z` 30 步撤销栈**、**IndexedDB 最近 12 份自动快照**、写入失败自动退避重试、离开页面防丢拦截、多标签页互斥锁与重新插拔自动重连。 |
+| **备份与协议调试** | 支持完整 JSON 与原厂 `pro.dct` / `effect.dse` 导入导出；左下角 `</>` 抽屉提供实时 HID 报文抓包、Hex 复制导出及只读回读命令探测（`0x83 / 0x41`）。 |
 
 ---
 
-## 本地运行与开发（可选）
+## 快速开始
 
-纯静态原生 HTML / CSS / ES Modules，**零 npm 依赖**。仅在本地开发或需要一键自动读取 Windows 官方客户端 `%LOCALAPPDATA%\KZZIRGB\0108\pro.dct` 时才需要启动本地服务：
+### 方式一：在线直接用 / 安装桌面 PWA（推荐）
 
-- **Windows**：双击 [`start-kzzihub.bat`](start-kzzihub.bat)
+1. 使用桌面版 **Chrome** 或 **Edge** 打开：**[https://taxue-vernon.github.io/KzziHub/](https://taxue-vernon.github.io/KzziHub/)**
+2. 连接方式支持 **2.4G 无线接收器**（`3554:FA09`）、**USB 有线**（`258A:0108`）以及兼容蓝牙 WebHID 通道；
+3. 点击 **连接我的键盘** 并在弹窗中选择 K68（若原厂 Windows 驱动正在后台运行，请先彻底退出）；
+4. 建议点击地址栏右侧的 **安装 KzziHub** 图标，后续直接从桌面或程序坞打开独立窗口使用。
+
+### 方式二：本地启动（可选，支持一键迁移本机 `pro.dct`）
+
+项目采用纯原生 HTML / CSS / ES Modules，**零 npm 依赖**：
+
+- **Windows**：双击 [`start-kzzihub.bat`](./start-kzzihub.bat)
 - **macOS / Linux**：运行 `./start-kzzihub.sh`
-- **命令行**：执行 `python server.py`（或 `python3 server.py`），访问 `http://localhost:8765`
+- **命令行**：运行 `python server.py`（或 `python3 server.py`），浏览器打开 `http://localhost:8765`
 
-### 运行自动化单元测试
+### 运行自动化测试
 
-使用 Node.js 内置测试运行器（无需安装依赖）：
+使用 Node.js 内置 `node:test` 运行器（无需安装任何依赖）：
 
 ```bash
 node --test tests/protocol.test.mjs
@@ -67,21 +98,22 @@ node --test tests/protocol.test.mjs
 ```text
 KzziHub/
 ├── index.html                  # 主页面入口
-├── manifest.webmanifest        # PWA 应用清单
-├── sw.js                       # 离线缓存 Service Worker
-├── assets/icons/               # 3D 磨砂图标与 192/512px PWA 应用图标
+├── manifest.webmanifest        # PWA 应用清单（含 192px / 512px 图标）
+├── sw.js                       # 全量离线缓存 Service Worker
+├── assets/icons/               # 3D 液态玻璃图标与 PWA 桌面图标
 ├── src/
-│   ├── app.js                  # 应用状态、自动同步、撤销栈、单实例锁与连接管理
-│   ├── styles/main.css         # 珍珠白浅色/深色毛玻璃样式
+│   ├── app.js                  # 应用状态、自动同步、撤销栈、快照与多标签页锁
+│   ├── styles/main.css         # 珍珠白浅色 / 深色毛玻璃主题样式
 │   ├── protocol/               # WebHID 协议栈（G5 有线 / 3632 无线 / RKKB / 虚拟设备 / dct 编解码）
-│   ├── ui/                     # 键盘画布、按键/灯效/宏/设置面板、快照存储与协议抽屉
-│   └── data/                   # 设备元数据、67 键物理配列、动作库与多语言词典
+│   ├── ui/                     # 键盘画布、按键/灯效/宏/设置面板、IndexedDB 快照与协议抽屉
+│   └── data/                   # 设备元数据、67 键物理配列、动作库与中英词典
 ├── docs/
-│   ├── PROTOCOL.md             # 逆向通信协议、报文格式与全系 55 款型号汇总
-│   └── ADDING_NEW_KEYBOARD.md  # 接入其他 KZZI 键盘型号的扩展指南
+│   ├── PROTOCOL.md             # 逆向通信协议、报文结构与全系 55 款型号汇总
+│   ├── ADDING_NEW_KEYBOARD.md  # 接入其他 KZZI 键盘型号的扩展指南
+│   └── screenshots/            # README 预览截图
 ├── scripts/extract_devices.py  # 从原厂驱动提取设备与配列数据的辅助脚本
-├── tests/protocol.test.mjs     # 协议层与编解码自动化测试
-├── server.py                   # 可选本地静态服务与本机 pro.dct 读取桥接
+├── tests/protocol.test.mjs     # 协议层与编解码自动化单元测试
+├── server.py                   # 可选本地服务与本机 pro.dct 迁移桥接
 ├── start-kzzihub.bat           # Windows 一键启动脚本
 └── start-kzzihub.sh            # macOS / Linux 一键启动脚本
 ```
@@ -90,11 +122,34 @@ KzziHub/
 
 ## 常见问题
 
-- **连接时提示被占用或找不到设备？**
-  请先退出原厂 Windows 驱动（含系统托盘图标），并确认使用的是桌面版 Chrome / Edge（Safari 与 Firefox 目前不支持 WebHID）。
-- **macOS 下 Command 和 Option 键反了？**
-  使用 KzziHub 的 Mac 层时，请确保键盘硬件本身处于 Windows 固件模式（按一次 `Fn + A`），否则会与固件自带的 Mac 模式（`Fn + S`）发生双重互换；可在「设备设置 → 系统布局 → 检测键盘 Win/Mac 固件模式」中一键验证。
-- **为什么网页里不显示 K68 电量？**
-  经逆向确认，K68 固件未开放 USB / 2.4G 电量查询（官方驱动中同样关闭了 `ShowPower`），可直接在键盘上按 `Fn + Enter` 通过灯珠查看剩余电量。
-- **方案 1–4 存在哪里？**
-  K68 板载仅保存一套当前配置；方案 1–4 存储在浏览器本地，切换方案时会自动整体写入键盘，建议定期在「设备设置」中导出一次 JSON 备份。
+<details>
+<summary><b>为什么首次连接无法从键盘直接读回自定义按键和宏？</b></summary>
+
+经反汇编官方 Windows 驱动 `DeviceDriver.exe` 确认，K68 固件只实现了 **128 字节灯效与全局设置块**（`0x84` / `0x44`）的读回，没有开放读取按键矩阵、单键 RGB 或宏的指令。官方客户端本身也是从本机 `%LOCALAPPDATA%\KZZIRGB\0108\pro.dct` 读取这些配置。
+
+首次在新浏览器连接 KzziHub 时，选择导入你导出的 JSON 备份或原厂 `pro.dct` 即可，之后配置会持久保存在本地并自动生成快照。你也可以点击左下角 `</>` 协议抽屉里的「探测读回 (0x83/0x41)」测试实机固件是否隐藏支持读回。
+</details>
+
+<details>
+<summary><b>macOS 下 Command 和 Option 键反了怎么办？</b></summary>
+
+使用 KzziHub 的 Mac 层时，请保持键盘硬件自身处于 Windows 固件模式（按一次 `Fn + A`），避免与键盘固件自带的 Mac 模式（`Fn + S`）叠加造成双重互换；可在「设备设置 → 系统布局 → 检测键盘 Win/Mac 固件模式」中一键检测。
+</details>
+
+<details>
+<summary><b>为什么连接时提示被占用或找不到设备？</b></summary>
+
+请先彻底退出原厂 Windows 客户端（包括右下角系统托盘图标），避免 HID 控制接口被独占；浏览器需使用桌面版 Chrome 或 Edge（Safari / Firefox 暂不支持 WebHID）。
+</details>
+
+<details>
+<summary><b>为什么 K68 在网页里不显示实时电量？</b></summary>
+
+原厂驱动中 K68（`0108`）的 `ShowPower` 默认为 `0`，固件不响应 USB / 2.4G 电量查询命令。查看电量请直接在键盘上按 `Fn + Enter` 通过灯珠指示查看。
+</details>
+
+---
+
+<div align="center">
+  <sub>MIT License © 2026 <a href="https://github.com/taxue-vernon">taxue-vernon</a> · Crafted with Native WebHID & Zero Dependencies</sub>
+</div>
