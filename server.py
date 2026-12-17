@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KZZI M HUB Web - Zero-Dependency Cross-Platform Local WebHID Server
+KzziHub - Zero-Dependency Cross-Platform Local WebHID Server
 Runs on Windows, macOS, and Linux with Python 3 standard library only.
 Serves http://localhost:8765 so Chromium WebHID (navigator.hid) is enabled in a secure context.
 """
@@ -77,7 +77,7 @@ class MHubRequestHandler(SimpleHTTPRequestHandler):
         if req_path == "/api/health":
             self._send_json({
                 "ok": True,
-                "app": "KZZI M HUB Web",
+                "app": "KzziHub",
                 "platform": sys.platform,
             })
             return
@@ -139,7 +139,7 @@ class MHubRequestHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def log_message(self, fmt: str, *args) -> None:
-        sys.stdout.write(f"[M HUB] {self.address_string()} - {fmt % args}\n")
+        sys.stdout.write(f"[KzziHub] {self.address_string()} - {fmt % args}\n")
         sys.stdout.flush()
 
 
@@ -149,7 +149,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="KZZI M HUB Web Local Server")
+    parser = argparse.ArgumentParser(description="KzziHub Local Server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument(
@@ -163,7 +163,7 @@ def main() -> None:
     server = ReusableThreadingHTTPServer((args.host, args.port), MHubRequestHandler)
 
     print("============================================================")
-    print("  KZZI M HUB Web - Cross-Platform WebHID Configurator")
+    print("  KzziHub - Cross-Platform WebHID Configurator")
     print(f"  Local URL : {url}")
     print("  Browsers  : Chrome / Edge / Opera / Brave (WebHID enabled)")
     print("  Press Ctrl+C to stop the server.")
@@ -182,7 +182,7 @@ def main() -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[M HUB] Shutting down server...")
+        print("\n[KzziHub] Shutting down server...")
     finally:
         server.server_close()
 

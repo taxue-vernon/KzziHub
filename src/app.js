@@ -1735,13 +1735,13 @@ class KzziMHubApp {
     const profiles = this.getProfilesForPid(this.activePid);
     const payload = format === "dct" ? this.protocol.exportDctBuffer(profiles, this.getActiveLayout()) :
       JSON.stringify({
-        app: "KZZI M HUB Web", version: 2, pid: this.activePid,
+        app: "KzziHub", version: 2, pid: this.activePid,
         activeProfileIndex: this.activeProfileIdx, profiles: profiles.map(serializeProfile), macros: this.macros,
       }, null, 2);
     const url = URL.createObjectURL(new Blob([payload], { type: format === "dct" ? "application/octet-stream" : "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = format === "dct" ? "pro.dct" : `KZZI-${this.activePid}.mhub.json`;
+    link.download = format === "dct" ? "pro.dct" : `KzziHub-${this.activePid}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }

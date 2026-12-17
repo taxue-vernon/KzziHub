@@ -1,4 +1,4 @@
-name: Deploy KZZI M HUB Web to GitHub Pages
+name: Deploy KzziHub to GitHub Pages
 
 on:
   push:

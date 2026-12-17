@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#eef3ff">
-  <title>M HUB · KZZI K68</title>
+  <title>KzziHub · KZZI K68</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" href="./assets/icons/brand-mark.png">
   <link rel="apple-touch-icon" href="./assets/icons/icon-192.png">
@@ -23,12 +23,12 @@
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.7 8.7 0 0 1 10 3.5 8.8 8.8 0 1 0 20.5 14Z"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
   </svg>
-  <noscript><p class="noscript">请开启 JavaScript 以使用 M HUB。</p></noscript>
+  <noscript><p class="noscript">请开启 JavaScript 以使用 KzziHub。</p></noscript>
   <main id="connect-landing" class="connect-landing">
     <section class="landing-card glass" aria-labelledby="landing-title">
       <div class="brand-lockup">
         <span class="brand-mark"><img src="./assets/icons/brand-mark.png" class="brand-mark-img" alt="" width="40" height="40"></span>
-        <span class="brand-name">M HUB</span>
+        <span class="brand-name">KzziHub</span>
       </div>
       <h1 id="landing-title">KZZI K68</h1>
       <p class="landing-intro" data-i18n="landing_intro">连接键盘，开始设置按键、灯效和宏。</p>
@@ -45,9 +45,9 @@
     <aside class="mhub-sidebar glass">
       <div class="brand-lockup">
         <span class="brand-mark"><img src="./assets/icons/brand-mark.png" class="brand-mark-img" alt="" width="40" height="40"></span>
-        <div><div class="brand-name">M HUB</div><div id="sidebar-model" class="sidebar-model">KZZI K68</div></div>
+        <div><div class="brand-name">KzziHub</div><div id="sidebar-model" class="sidebar-model">KZZI K68</div></div>
       </div>
-      <nav class="sidebar-nav" id="sidebar-nav" aria-label="M HUB">
+      <nav class="sidebar-nav" id="sidebar-nav" aria-label="KzziHub">
         <button type="button" class="nav-item" data-tab="keymap">
           <img src="./assets/icons/nav-keymap.png" class="nav-icon-img" alt="" width="24" height="24"><span data-i18n="nav_keymap">按键设置</span>
         </button>
@@ -106,7 +106,7 @@
       </div>
       <div id="sleep-banner" class="sleep-banner glass" data-i18n="sleep_banner" role="status" hidden>键盘休眠中，请按键盘任意键唤醒</div>
       <div id="singleton-banner" class="singleton-banner glass" role="alert" hidden>
-        <span data-i18n="singleton_banner">M HUB 已在另一个标签页打开。为避免同时写入导致配置互相覆盖，本标签页已暂停同步。</span>
+        <span data-i18n="singleton_banner">KzziHub 已在另一个标签页打开。为避免同时写入导致配置互相覆盖，本标签页已暂停同步。</span>
         <button type="button" id="btn-singleton-takeover" class="btn btn-primary btn-xs" data-i18n="singleton_takeover">切换到此标签页接管</button>
       </div>
       <section id="keyboard-stage-section" class="keyboard-stage-section glass" aria-label="KZZI K68">
@@ -132,7 +132,7 @@
   <script>
     if (location.protocol === "file:") {
       const status = document.getElementById("landing-status");
-      status.textContent = "请运行 server.py，从 localhost 打开 M HUB。";
+      status.textContent = "请运行 server.py，从 localhost 打开 KzziHub。";
       status.hidden = false;
     }
   </script>

@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "M HUB · KZZI K68 Web Configurator",
-  "short_name": "KZZI M HUB",
-  "description": "Cross-platform browser WebHID configurator for the KZZI K68 mechanical keyboard.",
+  "name": "KzziHub · 珂芝 K68 网页配置工具",
+  "short_name": "KzziHub",
+  "description": "珂芝 KZZI K68 跨平台 WebHID 网页配置工具与离线桌面 PWA（改键、RGB 灯效、硬件宏与设备设置）。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

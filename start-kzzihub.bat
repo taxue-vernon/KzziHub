@@ -1,10 +1,10 @@
-@echo off
+﻿@echo off
 chcp 65001 >nul
-title KZZI M HUB Web Server
+title KzziHub Server
 cd /d "%~dp0"
 
 echo ============================================================
-echo   Starting KZZI M HUB Web Configurator (http://localhost:8765)
+echo   Starting KzziHub Configurator (http://localhost:8765)
 echo ============================================================
 
 where python >nul 2>nul
