@@ -1,0 +1,31 @@
+{
+  "id": "./",
+  "name": "M HUB · KZZI K68 Web Configurator",
+  "short_name": "KZZI M HUB",
+  "description": "Cross-platform browser WebHID configurator for the KZZI K68 mechanical keyboard.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eef3ff",
+  "theme_color": "#eef3ff",
+  "icons": [
+    {
+      "src": "./assets/icons/brand-mark.png",
+      "sizes": "128x128",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

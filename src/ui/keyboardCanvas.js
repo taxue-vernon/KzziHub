@@ -1,0 +1,839 @@
+/**
+ * KZZI M HUB Web — Proportional Vector Keyboard Canvas & 60fps Live RGB Engine
+ * Renders any of the 55 KZZI keyboards from normalized KB.ini layout coordinates,
+ * including ISO L-shaped Enter polygons, rotary encoder virtual controls, and mini TFT screens.
+ */
+
+import { escapeHtml } from "./i18nHelper.js";
+
+function hsvToRgb(h, s, v) {
+  const hh = ((h % 360) + 360) % 360;
+  const c = v * s;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = v - c;
+  let r = 0, g = 0, b = 0;
+  if (hh < 60) { r = c; g = x; }
+  else if (hh < 120) { r = x; g = c; }
+  else if (hh < 180) { g = c; b = x; }
+  else if (hh < 240) { g = x; b = c; }
+  else if (hh < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  return [
+    Math.round((r + m) * 255),
+    Math.round((g + m) * 255),
+    Math.round((b + m) * 255),
+  ];
+}
+
+function hexToRgb(hex) {
+  const clean = String(hex || "#00e0ff").replace("#", "");
+  if (clean.length !== 6) return [0, 224, 255];
+  const num = parseInt(clean, 16);
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+const wrap = (value, length = 1) => ((value % length) + length) % length;
+const falloff = (distance, width) => Math.max(0, 1 - Math.abs(distance) / width);
+const TAU = 2 * Math.PI;
+
+const MODIFIER_VKS = new Set([
+  0x08, 0x09, 0x0d, 0x14, 0x1b, 0x20,
+  0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5,
+  0x5b, 0x5c, 0x5d, 0xfa, 0xfb,
+]);
+
+export class KeyboardCanvas {
+  constructor(hostEl, tooltipEl, callbacks = {}) {
+    this.hostEl = hostEl;
+    this.tooltipEl = tooltipEl;
+    this.callbacks = callbacks;
+    this.decorative = Boolean(callbacks.decorative);
+
+    this.layout = null;
+    this.device = null;
+    this.mode = "keymap"; // 'keymap' | 'lighting'
+    this.activeLayer = 0;
+    this.selectedSlotIndex = 0;
+
+    // Painter state for Custom RGB mode
+    this.painterEnabled = false;
+    this.painterTool = "brush"; // 'brush' | 'box' | 'eraser'
+    this.paintColorHex = "#60a5fa";
+    this.paintSelectedSlots = new Set();
+    this.isPointerPainting = false;
+    this.marqueeStart = null;
+    this.marqueeEl = null;
+
+    // Live RGB state
+    this.lightingState = {
+      modeId: 1,
+      effectKind: "rainbow_wave",
+      brightness: 4, // 0..4
+      speed: 3, // 1..5
+      direction: 0, // 0:right, 1:left, 2:down, 3:up
+      rainbow: true,
+      colorHex: "#00e0ff",
+      isCustom: false,
+      isOff: false,
+    };
+    this.customRgbByMatrix = new Map(); // matrixIndex -> '#rrggbb'
+    this.ripples = []; // [{ nx, ny, slotIndex, t0 }]
+    this.devMode = false;
+
+    // Key DOM element cache
+    this.keyElsBySlot = new Map();
+    this.renderItems = [];
+    this.chassisEl = null;
+    this.viewportEl = null;
+    this.boardMetrics = null;
+
+    this.reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+    this._resizeObserver = new ResizeObserver(() => this.fitToContainer());
+    this._resizeObserver.observe(this.hostEl);
+
+    if (!this.decorative) {
+      window.addEventListener("pointerup", () => this.finishPainting());
+      window.addEventListener("pointercancel", () => this.finishPainting());
+      window.addEventListener("pointermove", (event) => this._handlePointerMove(event));
+      window.addEventListener("blur", () => this.finishPainting());
+      window.addEventListener("keydown", (event) => {
+        if (this.mode !== "lighting" || !this.frameVisible || this.painterEnabled || event.repeat ||
+            event.target.closest?.("input, select, textarea, [contenteditable]")) return;
+        const key = this.layout?.keys.find((entry) => entry.code === event.code);
+        if (key) this.triggerRippleAtSlot(key.slotIndex);
+      });
+      this.startRgbLoop();
+    }
+  }
+
+  setLayout(device, layout) {
+    this.device = device;
+    this.layout = layout;
+    this.paintSelectedSlots.clear();
+    this.marqueeEl = null;
+    this.buildDom();
+  }
+
+  setMode(mode, painterEnabled = false) {
+    this.mode = mode;
+    this.painterEnabled = Boolean(painterEnabled);
+    this.hostEl.classList.toggle("is-painting", this.painterEnabled);
+    this.refreshSelectionStyles();
+  }
+
+  setPainterTool(tool, colorHex) {
+    if (tool) this.painterTool = tool;
+    if (colorHex) this.paintColorHex = colorHex;
+  }
+
+  setSelectedSlot(slotIndex) {
+    this.selectedSlotIndex = slotIndex;
+    this.refreshSelectionStyles();
+  }
+
+  setLightingState(next) {
+    Object.assign(this.lightingState, next);
+  }
+
+  setCustomRgbMap(mapOrObj) {
+    this.customRgbByMatrix.clear();
+    if (!mapOrObj) return;
+    if (mapOrObj instanceof Map) {
+      for (const [k, v] of mapOrObj.entries()) {
+        if (v) this.customRgbByMatrix.set(Number(k), v);
+      }
+    } else if (typeof mapOrObj === "object") {
+      for (const [k, v] of Object.entries(mapOrObj)) {
+        if (v) this.customRgbByMatrix.set(Number(k), v);
+      }
+    }
+  }
+
+  triggerRippleAtSlot(slotIndex) {
+    const item = this.renderItems.find((it) => it.key.slotIndex === slotIndex);
+    if (item) {
+      this.ripples.push({ nx: item.nx, ny: item.ny, slotIndex, t0: performance.now() });
+      if (this.ripples.length > 8) this.ripples.shift();
+    }
+  }
+
+  buildDom() {
+    this.hostEl.innerHTML = "";
+    this.keyElsBySlot.clear();
+    this.renderItems = [];
+
+    if (!this.layout || !Array.isArray(this.layout.keys)) {
+      return;
+    }
+
+    const visibleKeys = this.layout.keys.filter((k) => k.visible !== false && k.w > 0 && k.h > 0);
+    const virtuals = Array.isArray(this.layout.virtualControls) ? this.layout.virtualControls : [];
+
+    // Compute adaptive mechanical keycap skirt expansion (KB.ini rects measure inner top dish)
+    // Guarantees snug mechanical keycap proportions with >= 4px switch-plate channel and ZERO overlaps!
+    let minGapX = Infinity;
+    let minGapY = Infinity;
+    for (let i = 0; i < visibleKeys.length; i++) {
+      const a = visibleKeys[i];
+      if (Array.isArray(a.polygon)) continue;
+      for (let j = i + 1; j < visibleKeys.length; j++) {
+        const b = visibleKeys[j];
+        if (Array.isArray(b.polygon)) continue;
+        const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+        if (overlapY > 6) {
+          const gx = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
+          if (gx >= 0 && gx < minGapX) minGapX = gx;
+        }
+        const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+        if (overlapX > 6) {
+          const gy = Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h);
+          if (gy >= 0 && gy < minGapY) minGapY = gy;
+        }
+      }
+    }
+    const skirtX = Number.isFinite(minGapX) ? Math.max(0, Math.min(7.5, (minGapX - 4) * 0.5)) : 0;
+    const skirtY = Number.isFinite(minGapY) ? Math.max(0, Math.min(4.5, (minGapY - 4) * 0.5)) : 0;
+
+    // Compute clean tight bounding box across all visible keys, virtual encoder controls, and screenRect
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const k of visibleKeys) {
+      const hasPoly = Array.isArray(k.polygon) && k.polygon.length >= 4;
+      const sx = hasPoly ? 0 : skirtX;
+      const sy = hasPoly ? 0 : skirtY;
+      const x1 = (k.x ?? k.rawRect?.[0] ?? 0) - sx;
+      const y1 = (k.y ?? k.rawRect?.[1] ?? 0) - sy;
+      const w = (k.w ?? ((k.rawRect?.[2] ?? 40) - (x1 + sx))) + sx * 2;
+      const h = (k.h ?? ((k.rawRect?.[3] ?? 40) - (y1 + sy))) + sy * 2;
+      minX = Math.min(minX, x1);
+      minY = Math.min(minY, y1);
+      maxX = Math.max(maxX, x1 + w);
+      maxY = Math.max(maxY, y1 + h);
+    }
+
+    for (const vk of virtuals) {
+      const r = vk.suggestedRect || vk;
+      const vx = r.x ?? 0;
+      const vy = r.y ?? 0;
+      const vw = r.w ?? 36;
+      const vh = r.h ?? 36;
+      if (vw > 0 && vh > 0) {
+        minX = Math.min(minX, vx);
+        minY = Math.min(minY, vy);
+        maxX = Math.max(maxX, vx + vw);
+        maxY = Math.max(maxY, vy + vh);
+      }
+    }
+
+    const sr = this.layout.screenRect;
+    if (sr && sr.w > 0 && sr.h > 0) {
+      minX = Math.min(minX, sr.x);
+      minY = Math.min(minY, sr.y);
+      maxX = Math.max(maxX, sr.x + sr.w);
+      maxY = Math.max(maxY, sr.y + sr.h);
+    }
+
+    if (!Number.isFinite(minX)) {
+      minX = 0; minY = 0; maxX = 920; maxY = 320;
+    }
+
+    const padX = 22;
+    const padTop = 19;
+    const padBottom = 16;
+    const platePad = 7;
+
+    const contentW = Math.max(120, maxX - minX);
+    const contentH = Math.max(100, maxY - minY);
+    const chassisW = contentW + padX * 2;
+    const chassisH = contentH + padTop + padBottom;
+
+    this.boardMetrics = {
+      minX, minY, maxX, maxY,
+      contentW, contentH,
+      padX, padTop, padBottom,
+      chassisW, chassisH,
+    };
+
+    const viewport = document.createElement("div");
+    viewport.className = "kb-viewport";
+
+    const chassis = document.createElement("div");
+    chassis.className = "kb-chassis";
+    chassis.style.width = `${chassisW}px`;
+    chassis.style.height = `${chassisH}px`;
+
+    // Status LED strip & Brand Plate
+    const leds = document.createElement("div");
+    leds.className = "kb-leds-strip";
+    leds.innerHTML = `
+      <span class="kb-status-led on" title="Power / Ready"></span>
+      <span class="kb-status-led" title="Caps Lock"></span>
+      <span class="kb-status-led on" title="Profile Active"></span>
+    `;
+    chassis.appendChild(leds);
+
+    const brand = document.createElement("div");
+    brand.className = "kb-brand-plate";
+    brand.textContent = "KZZI";
+    chassis.appendChild(brand);
+
+    // Inner recessed switch plate
+    const plate = document.createElement("div");
+    plate.className = "kb-plate";
+    plate.style.left = `${padX - platePad}px`;
+    plate.style.top = `${padTop - platePad}px`;
+    plate.style.width = `${contentW + platePad * 2}px`;
+    plate.style.height = `${contentH + platePad * 2}px`;
+    chassis.appendChild(plate);
+
+    // Optional TFT screen widget for screen keyboards (i75 / i98 / K75V2Pro)
+    if (sr && sr.w > 0 && sr.h > 0) {
+      const tft = document.createElement("div");
+      tft.className = "kb-tft-screen";
+      tft.style.left = `${sr.x - minX + padX}px`;
+      tft.style.top = `${sr.y - minY + padTop}px`;
+      tft.style.width = `${sr.w}px`;
+      tft.style.height = `${sr.h}px`;
+      tft.innerHTML = `<div>M HUB</div><div style="opacity:.75;font-size:8px">TFT RGB</div>`;
+      chassis.appendChild(tft);
+    }
+
+    // Create keycap elements (standard + ISO polygon + rotary encoder virtual controls)
+    const allRenderable = [
+      ...visibleKeys.map((k) => ({ key: k, isVirtual: false })),
+      ...virtuals
+        .filter((vk) => !visibleKeys.some((k) => k.slotIndex === vk.slotIndex))
+        .map((vk) => ({ key: vk, isVirtual: true })),
+    ];
+
+    for (const entry of allRenderable) {
+      const k = entry.key;
+      const rect = entry.isVirtual && k.suggestedRect ? k.suggestedRect : k;
+      const hasPoly = Array.isArray(k.polygon) && k.polygon.length >= 4;
+      const sx = entry.isVirtual || hasPoly ? 0 : skirtX;
+      const sy = entry.isVirtual || hasPoly ? 0 : skirtY;
+      const rawX = (rect.x ?? k.rawRect?.[0] ?? 0) - sx;
+      const rawY = (rect.y ?? k.rawRect?.[1] ?? 0) - sy;
+      const rawW = Math.max(22, (rect.w ?? ((k.rawRect?.[2] ?? rawX + 36) - (rawX + sx))) + sx * 2);
+      const rawH = Math.max(22, (rect.h ?? ((k.rawRect?.[3] ?? rawY + 36) - (rawY + sy))) + sy * 2);
+
+      const left = rawX - minX + padX;
+      const top = rawY - minY + padTop;
+
+      const btn = document.createElement(this.decorative ? "span" : "button");
+      if (!this.decorative) btn.type = "button";
+      btn.className = "kb-key";
+      btn.dataset.slotIndex = String(k.slotIndex);
+      btn.dataset.matrixIndex = String(k.matrixIndex ?? 0);
+      btn.dataset.keyId = k.id || `K${k.slotIndex + 1}`;
+
+      const isMod =
+        MODIFIER_VKS.has(k.vkCode) ||
+        k.keyCategory === "modifier" ||
+        ["f-row", "nav", "arrow"].includes(k.keyCategory) ||
+        entry.isVirtual;
+      if (isMod) btn.classList.add("is-modifier");
+
+      if (entry.isVirtual || k.isEncoder) {
+        btn.style.borderRadius = "999px";
+      }
+
+      // Handle ISO L-shaped Enter polygon clip if present
+      if (Array.isArray(k.polygon) && k.polygon.length >= 4) {
+        const polyMinX = Math.min(...k.polygon.map((pt) => pt[0]));
+        const polyMinY = Math.min(...k.polygon.map((pt) => pt[1]));
+        const polyMaxX = Math.max(...k.polygon.map((pt) => pt[0]));
+        const polyMaxY = Math.max(...k.polygon.map((pt) => pt[1]));
+        const pw = Math.max(28, polyMaxX - polyMinX);
+        const ph = Math.max(28, polyMaxY - polyMinY);
+        btn.style.left = `${polyMinX - minX + padX}px`;
+        btn.style.top = `${polyMinY - minY + padTop}px`;
+        btn.style.width = `${pw}px`;
+        btn.style.height = `${ph}px`;
+        const clipPts = k.polygon
+          .map(([px, py]) => `${(((px - polyMinX) / pw) * 100).toFixed(1)}% ${(((py - polyMinY) / ph) * 100).toFixed(1)}%`)
+          .join(", ");
+        btn.style.clipPath = `polygon(${clipPts})`;
+      } else {
+        btn.style.left = `${left}px`;
+        btn.style.top = `${top}px`;
+        btn.style.width = `${rawW}px`;
+        btn.style.height = `${rawH}px`;
+      }
+
+      const keyTop = document.createElement("div");
+      keyTop.className = "kb-key-top";
+      if (entry.isVirtual || k.isEncoder) {
+        keyTop.style.borderRadius = "999px";
+      }
+
+      const legendEl = document.createElement("span");
+      legendEl.className = "kb-key-legend";
+      legendEl.textContent = k.shortLabel || k.label || k.id;
+
+      const subEl = document.createElement("span");
+      subEl.className = "kb-key-sub";
+      subEl.textContent = "";
+
+      const rgbBar = document.createElement("span");
+      rgbBar.className = "kb-key-rgb-bar";
+
+      keyTop.appendChild(legendEl);
+      keyTop.appendChild(subEl);
+      keyTop.appendChild(rgbBar);
+      btn.appendChild(keyTop);
+
+      if (!this.decorative) {
+        btn.addEventListener("pointerdown", (event) => this._handleKeyPointerDown(event, k));
+        btn.addEventListener("pointerenter", (event) => this._handleKeyPointerEnter(event, k));
+        btn.addEventListener("pointermove", (event) => this._positionTooltip(event));
+        btn.addEventListener("pointerleave", () => this.hideTooltip());
+        btn.addEventListener("click", (event) => {
+          if (event.detail !== 0) return;
+          if (this.painterEnabled) this._paintKey(k);
+          else this._selectKey(k);
+        });
+      }
+
+      chassis.appendChild(btn);
+      this.keyElsBySlot.set(k.slotIndex, { btn, legendEl, subEl, key: k });
+      this.renderItems.push({
+        key: k,
+        btn,
+        nx: (rawX + rawW * 0.5 - minX) / Math.max(1, contentW),
+        ny: (rawY + rawH * 0.5 - minY) / Math.max(1, contentH),
+      });
+    }
+
+    const rows = Map.groupBy(this.renderItems, ({ key }) => key.y);
+    let snakeIndex = 0;
+    [...rows.keys()].sort((a, b) => a - b).forEach((y, row) => {
+      rows.get(y).sort((a, b) => (row % 2 ? -1 : 1) * (a.nx - b.nx)).forEach((item) => {
+        item.snakeIndex = snakeIndex++;
+      });
+    });
+
+    // Marquee selection support on chassis for box-select painter
+    chassis.addEventListener("pointerdown", (ev) => {
+      if (this.painterEnabled && this.painterTool === "box" && ev.button === 0 && (ev.target === chassis || ev.target === plate)) {
+        this._startMarquee(ev);
+      }
+    });
+
+    viewport.appendChild(chassis);
+    this.hostEl.appendChild(viewport);
+    this.chassisEl = chassis;
+    this.viewportEl = viewport;
+
+    this.fitToContainer();
+    this.refreshSelectionStyles();
+  }
+
+  fitToContainer() {
+    if (!this.chassisEl || !this.boardMetrics) return;
+    const rect = this.hostEl.getBoundingClientRect();
+    this.frameVisible = rect.width > 0 && rect.height > 0;
+    if (!this.frameVisible) return;
+
+    const scaleX = (rect.width - 24) / this.boardMetrics.chassisW;
+    const scaleY = (rect.height - 21) / this.boardMetrics.chassisH;
+    const scale = Math.max(0.1, Math.min(1.3, scaleX, scaleY));
+    this.chassisEl.style.transform = `scale(${scale.toFixed(4)})`;
+    this._currentScale = scale;
+  }
+
+  /**
+   * Update key legends, remapped orange dots, and disabled states for the active layer.
+   * @param {(keyDef: object) => { primaryLabel: string, subLabel: string, isRemapped: boolean, isDisabled: boolean, tooltipBinding: string }} resolver
+   */
+  updateKeyBindingsView(resolver) {
+    this._bindingResolver = resolver;
+    for (const [slotIndex, entry] of this.keyElsBySlot.entries()) {
+      const info = resolver(entry.key, slotIndex);
+      const label = info.primaryLabel || entry.key.label || entry.key.id;
+      const visualLen = [...label].reduce((sum, ch) => sum + (/[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? 1.7 : 1), 0);
+      const widthUnits = Math.max(1, (entry.key.w ?? 44) / 44);
+      const density = visualLen / widthUnits;
+      entry.legendEl.textContent = label;
+      entry.legendEl.classList.toggle("is-compact", density >= 4.2 && density < 7);
+      entry.legendEl.classList.toggle("is-tiny", density >= 7);
+      entry.subEl.textContent = info.subLabel || "";
+      entry.btn.classList.toggle("is-remapped", Boolean(info.isRemapped));
+      entry.btn.classList.toggle("is-disabled", Boolean(info.isDisabled));
+      entry.btn.classList.toggle("is-unassigned", Boolean(info.isUnassigned));
+      entry.tooltipBinding = info.tooltipBinding || label;
+      entry.btn.setAttribute("aria-label", [label, info.subLabel].filter(Boolean).join(" · "));
+    }
+    this.refreshSelectionStyles();
+  }
+
+  refreshSelectionStyles() {
+    for (const [slotIndex, entry] of this.keyElsBySlot.entries()) {
+      const isSel = !this.decorative && this.mode === "keymap" && slotIndex === this.selectedSlotIndex;
+      const isPaintSel = this.painterEnabled && this.paintSelectedSlots.has(slotIndex);
+      entry.btn.classList.toggle("is-selected", isSel);
+      entry.btn.classList.toggle("is-paint-selected", isPaintSel);
+      if (!this.decorative) entry.btn.setAttribute("aria-pressed", String(isSel || isPaintSel));
+    }
+  }
+
+  selectPresetGroup(presetName) {
+    this.paintSelectedSlots.clear();
+    const fRowVks = new Set(Array.from({ length: 12 }, (_, i) => 0x70 + i));
+    const numVks = new Set([0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39]);
+    const wasdVks = new Set([0x57, 0x41, 0x53, 0x44]);
+    const arrowVks = new Set([0x25, 0x26, 0x27, 0x28]);
+    const fpsVks = new Set(this.device?.lighting?.gamePresets?.["1"] || [0x1b, 0x57, 0x41, 0x53, 0x44, 0x26, 0x28, 0x25, 0x27]);
+    const mobaKeys = this.device?.lighting?.gamePresets?.["2"] ||
+      [0x31, 0x32, 0x33, 0x34, 0x51, 0x57, 0x45, 0x52, 0x41, 0x53, 0x44, 0x46, 0x20];
+    const leftModifierVks = { 0x10: 0xa0, 0x11: 0xa2, 0x12: 0xa4 };
+    const mobaVks = new Set(mobaKeys.map((vk) => leftModifierVks[vk] ?? vk));
+
+    if (presetName === "fps" || presetName === "moba") {
+      this.customRgbByMatrix.clear();
+    }
+
+    for (const [slotIndex, entry] of this.keyElsBySlot.entries()) {
+      const vk = entry.key.vkCode;
+      let match = false;
+      if (presetName === "all") match = true;
+      else if (presetName === "wasd") match = wasdVks.has(vk);
+      else if (presetName === "arrows") match = arrowVks.has(vk);
+      else if (presetName === "numbers") match = numVks.has(vk);
+      else if (presetName === "frow") match = fRowVks.has(vk);
+      else if (presetName === "fps") match = fpsVks.has(vk);
+      else if (presetName === "moba") match = mobaVks.has(vk);
+
+      if (match) {
+        this.paintSelectedSlots.add(slotIndex);
+        if (entry.key.matrixIndex != null) {
+          this.customRgbByMatrix.set(entry.key.matrixIndex, this.paintColorHex);
+        }
+      }
+    }
+
+    if (presetName === "clear") {
+      this.customRgbByMatrix.clear();
+      this.paintSelectedSlots.clear();
+    }
+
+    this.refreshSelectionStyles();
+    if (this.callbacks.onCustomRgbChange) {
+      this.callbacks.onCustomRgbChange(this.customRgbByMatrix);
+    }
+  }
+
+  applyColorToSelectedPaintSlots(colorHex) {
+    this.paintColorHex = colorHex;
+    if (this.paintSelectedSlots.size === 0) return;
+    for (const slotIndex of this.paintSelectedSlots) {
+      const entry = this.keyElsBySlot.get(slotIndex);
+      if (entry && entry.key.matrixIndex != null) {
+        this.customRgbByMatrix.set(entry.key.matrixIndex, colorHex);
+      }
+    }
+    if (this.callbacks.onCustomRgbChange) {
+      this.callbacks.onCustomRgbChange(this.customRgbByMatrix);
+    }
+  }
+
+  _paintKey(keyDef) {
+    if (this.painterTool !== "box" && this.paintSelectedSlots.size) this.clearPaintSelection();
+    if (keyDef.matrixIndex == null) return;
+    const before = this.customRgbByMatrix.get(keyDef.matrixIndex);
+    if (this.painterTool === "eraser") {
+      this.customRgbByMatrix.delete(keyDef.matrixIndex);
+    } else {
+      this.customRgbByMatrix.set(keyDef.matrixIndex, this.paintColorHex);
+    }
+    if (before === this.customRgbByMatrix.get(keyDef.matrixIndex)) return;
+    if (this.callbacks.onCustomRgbChange) {
+      this.callbacks.onCustomRgbChange(this.customRgbByMatrix);
+    }
+  }
+
+  _handleKeyPointerDown(ev, keyDef) {
+    if (ev.button !== 0) return;
+    this.triggerRippleAtSlot(keyDef.slotIndex);
+
+    if (this.painterEnabled) {
+      ev.preventDefault();
+      if (this.painterTool === "box") {
+        this._startMarquee(ev);
+        return;
+      }
+      this.isPointerPainting = true;
+      this._paintKey(keyDef);
+      return;
+    }
+
+    this._selectKey(keyDef);
+  }
+
+  _selectKey(key) {
+    this.setSelectedSlot(key.slotIndex);
+    this.callbacks.onSelectKey?.(key);
+  }
+
+  clearPaintSelection() {
+    this.paintSelectedSlots.clear();
+    this.refreshSelectionStyles();
+  }
+
+  setDevMode(enabled) {
+    this.devMode = Boolean(enabled);
+  }
+
+  _handleKeyPointerEnter(ev, keyDef) {
+    if (this.painterEnabled && this.isPointerPainting && (this.painterTool === "brush" || this.painterTool === "eraser")) {
+      this._paintKey(keyDef);
+    }
+
+    const entry = this.keyElsBySlot.get(keyDef.slotIndex);
+    if (!this.tooltipEl || !entry) return;
+    const bindingText = entry.tooltipBinding || keyDef.label;
+    const devHead = this.devMode
+      ? ` <span style="opacity:.65">(${escapeHtml(keyDef.id)})</span>`
+      : "";
+    const devMatrix = this.devMode
+      ? `<span class="kt-matrix">Slot #${keyDef.slotIndex} · Matrix #${keyDef.matrixIndex ?? "-"}</span>`
+      : "";
+    this.tooltipEl.innerHTML = `
+      <div class="kt-head">
+        <span>${escapeHtml(keyDef.label || keyDef.id)}${devHead}</span>
+        ${devMatrix}
+      </div>
+      <div class="kt-bind">→ ${escapeHtml(bindingText)}</div>
+    `;
+    this.tooltipEl.classList.remove("hidden");
+    this._positionTooltip(ev);
+  }
+
+  _positionTooltip(ev) {
+    if (!this.tooltipEl || this.tooltipEl.classList.contains("hidden")) return;
+    const x = Math.max(8, Math.min(window.innerWidth - 250, ev.clientX + 14));
+    const y = Math.max(10, ev.clientY - 56);
+    this.tooltipEl.style.left = `${x}px`;
+    this.tooltipEl.style.top = `${y}px`;
+  }
+
+  hideTooltip() {
+    if (this.tooltipEl) this.tooltipEl.classList.add("hidden");
+  }
+
+  _startMarquee(ev) {
+    if (!this.chassisEl) return;
+    const rect = this.chassisEl.getBoundingClientRect();
+    const scale = this._currentScale || 1;
+    const sx = (ev.clientX - rect.left) / scale;
+    const sy = (ev.clientY - rect.top) / scale;
+    this.marqueeStart = { sx, sy, colors: new Map(this.customRgbByMatrix) };
+    if (!this.marqueeEl) {
+      this.marqueeEl = document.createElement("div");
+      this.marqueeEl.className = "kb-marquee-box";
+      this.chassisEl.appendChild(this.marqueeEl);
+    }
+    this.marqueeEl.style.left = `${sx}px`;
+    this.marqueeEl.style.top = `${sy}px`;
+    this.marqueeEl.style.width = "0px";
+    this.marqueeEl.style.height = "0px";
+    this.marqueeEl.classList.remove("hidden");
+  }
+
+  _handlePointerMove(ev) {
+    if (this.isPointerPainting && ev.pointerType !== "mouse") {
+      const key = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".kb-key");
+      const entry = this.keyElsBySlot.get(Number(key?.dataset.slotIndex));
+      if (entry && entry.btn === key) this._paintKey(entry.key);
+    }
+    if (!this.marqueeStart || !this.chassisEl || !this.marqueeEl) return;
+    const rect = this.chassisEl.getBoundingClientRect();
+    const scale = this._currentScale || 1;
+    const cx = Math.max(0, Math.min(this.boardMetrics.chassisW, (ev.clientX - rect.left) / scale));
+    const cy = Math.max(0, Math.min(this.boardMetrics.chassisH, (ev.clientY - rect.top) / scale));
+    const x1 = Math.min(this.marqueeStart.sx, cx);
+    const y1 = Math.min(this.marqueeStart.sy, cy);
+    const w = Math.abs(cx - this.marqueeStart.sx);
+    const h = Math.abs(cy - this.marqueeStart.sy);
+    this.marqueeEl.style.left = `${x1}px`;
+    this.marqueeEl.style.top = `${y1}px`;
+    this.marqueeEl.style.width = `${w}px`;
+    this.marqueeEl.style.height = `${h}px`;
+
+    // Preview the current rectangle against the colors present when the drag began.
+    this.customRgbByMatrix = new Map(this.marqueeStart.colors);
+    this.paintSelectedSlots.clear();
+    for (const item of this.renderItems) {
+      const kx = parseFloat(item.btn.style.left) || 0;
+      const ky = parseFloat(item.btn.style.top) || 0;
+      const kw = parseFloat(item.btn.style.width) || 36;
+      const kh = parseFloat(item.btn.style.height) || 36;
+      const intersects = kx < x1 + w && kx + kw > x1 && ky < y1 + h && ky + kh > y1;
+      if (intersects) {
+        this.paintSelectedSlots.add(item.key.slotIndex);
+        if (item.key.matrixIndex != null) {
+          this.customRgbByMatrix.set(item.key.matrixIndex, this.paintColorHex);
+        }
+      }
+    }
+    this.refreshSelectionStyles();
+  }
+
+  finishPainting() {
+    if (this.isPointerPainting) {
+      this.isPointerPainting = false;
+    }
+    if (this.marqueeStart) {
+      this.marqueeStart = null;
+      if (this.marqueeEl) this.marqueeEl.classList.add("hidden");
+      if (this.callbacks.onCustomRgbChange) {
+        this.callbacks.onCustomRgbChange(this.customRgbByMatrix);
+      }
+    }
+  }
+
+  startRgbLoop() {
+    const tick = (now) => {
+      if (this.frameVisible) this._renderRgbFrame(now);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  _setRgb(item, r, g, b, intensity) {
+    const rgb = intensity ? `rgb(${r} ${g} ${b} / ${intensity.toFixed(2)})` : "";
+    if (rgb === item.lastRgb) return;
+    item.lastRgb = rgb;
+    item.btn.classList.toggle("has-rgb", Boolean(rgb));
+    item.btn.style.setProperty("--rgb-glow", rgb);
+  }
+
+  _renderRgbFrame(now) {
+    if (!this.renderItems.length) return;
+    const state = this.lightingState;
+    const brightness = Math.max(0, Math.min(1, state.brightness / 4));
+    const speed = 0.25 + state.speed * 0.32;
+    const t = this.reducedMotion.matches ? 0 : now / 1000 * speed;
+    const baseRgb = hexToRgb(state.colorHex);
+    const direction = state.direction === 1 || state.direction === 3 ? -1 : 1;
+    const vertical = state.direction === 2 || state.direction === 3;
+    this.ripples = this.ripples.filter(({ t0 }) => now - t0 < 1400);
+
+    for (let index = 0; index < this.renderItems.length; index++) {
+      const item = this.renderItems[index];
+      if (state.isOff || !brightness) {
+        this._setRgb(item, 0, 0, 0, 0);
+        continue;
+      }
+      if (state.isCustom) {
+        const hex = this.customRgbByMatrix.get(item.key.matrixIndex);
+        this._setRgb(item, ...hexToRgb(hex), hex && hex.toLowerCase() !== "#000000" ? brightness * 0.6 : 0);
+        continue;
+      }
+
+      const { nx: x, ny: y } = item;
+      const axis = vertical ? y : x;
+      const distance = Math.hypot(x - 0.5, y - 0.5);
+      const angle = Math.atan2(y - 0.5, x - 0.5);
+      let hue = axis * 320 - t * 120 * direction;
+      let energy = 1;
+      switch (state.effectKind) {
+        case "steady":
+          hue = t * 85;
+          break;
+        case "breathing":
+          hue = t * 52;
+          energy = 0.08 + 0.92 * (0.5 - 0.5 * Math.cos(t * 3.5));
+          break;
+        case "rainbow_wave":
+          hue += y * 65;
+          energy = 0.72 + 0.28 * Math.sin(axis * TAU - t * 3.6);
+          break;
+        case "flash_away":
+        case "ripple":
+        case "shadow":
+        case "reaction": {
+          const kind = state.effectKind;
+          energy = kind === "shadow" ? 1 : 0;
+          for (const press of this.ripples) {
+            const age = Math.max(0, (now - press.t0) / 1000) * speed;
+            const fade = Math.max(0, 1 - age / 1.15);
+            const sameKey = item.key.slotIndex === press.slotIndex;
+            if (kind === "shadow") {
+              if (sameKey) energy = Math.min(energy, 1 - fade);
+              continue;
+            }
+            let hit = sameKey ? 1 : 0;
+            if (kind === "ripple") {
+              const radius = Math.hypot(x - press.nx, (y - press.ny) * 0.55);
+              hit = falloff(radius - age * 0.85, 0.18);
+            } else if (kind === "reaction") {
+              hit = Math.abs(y - press.ny) < 0.09 ? 1 : 0;
+            }
+            energy = Math.max(energy, hit * fade);
+          }
+          break;
+        }
+        case "raindrops": {
+          const column = Math.round(x * 15);
+          const head = wrap(t * (0.65 + (column % 4) * 0.09) + column * 0.637, 1.65) - 0.3;
+          energy = 0.055 + 0.945 * Math.max(0, 1 - wrap(head - y + 0.05, 1.65) / 0.48);
+          hue = column * 39 + t * 32;
+          break;
+        }
+        case "roulette":
+          hue = angle * 180 / Math.PI - t * 190 * direction;
+          energy = 0.13 + 0.87 * falloff(wrap(hue + 180, 360) - 180, 123);
+          break;
+        case "stars": {
+          const seed = wrap(Math.sin(index * 12.9898) * 43758.5453);
+          hue = seed * 360 + t * 35;
+          energy = 0.08 + 0.92 * Math.max(0, Math.sin(t * (3 + seed * 5) + index * 2.41)) ** 6;
+          break;
+        }
+        case "snake": {
+          const size = this.renderItems.length;
+          const lag = wrap(t * 19 - item.snakeIndex * direction, size);
+          hue = item.snakeIndex * 15 - t * 95;
+          energy = 0.035 + 0.965 * Math.max(0, 1 - lag / 11) ** 1.6;
+          break;
+        }
+        case "stream":
+          hue += y * 100 + Math.sin(y * 6 - t * 2) * 60;
+          energy = 0.14 + 0.86 * (0.5 + 0.5 * Math.sin(axis * 10 - t * 5 * direction + y * 4)) ** 1.6;
+          break;
+        case "sine": {
+          const center = 0.5 + Math.sin(x * TAU - t * 4 * direction) * 0.38;
+          energy = 0.06 + 0.94 * falloff(y - center, 0.36);
+          break;
+        }
+        case "scan": {
+          const head = 1 - Math.abs(wrap(t * 1.4 - 0.5, 2) - 1);
+          energy = 0.06 + 0.94 * falloff(x - head, 0.2);
+          hue = head * 340;
+          break;
+        }
+        case "windmill": {
+          const rotation = angle - t * 2.8 * direction;
+          hue = rotation * 180 / Math.PI + distance * 180;
+          energy = 0.12 + 0.88 * (0.5 + 0.5 * Math.cos(4 * rotation)) ** 2;
+          break;
+        }
+        case "waterfall":
+          hue = (y - t * 0.9) * 320 + Math.sin(x * TAU) * 28;
+          energy = 0.35 + 0.65 * (0.5 + 0.5 * Math.cos(y * 11 - t * 7 + x * 3));
+          break;
+        case "blossom": {
+          const bloom = wrap(t * 0.78 + 0.34) * 0.95;
+          const petals = 0.055 * Math.cos(angle * 6 + t * 2);
+          energy = 0.08 + 0.92 * falloff(distance - bloom - petals, 0.26);
+          hue = angle * 180 / Math.PI + bloom * 320;
+          break;
+        }
+      }
+
+      const rgb = state.rainbow ? hsvToRgb(hue, 0.89, 1) : baseRgb;
+      this._setRgb(item, ...rgb, brightness * energy * 0.62);
+    }
+  }
+}

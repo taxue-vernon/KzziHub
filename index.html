@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#eef3ff">
+  <title>M HUB · KZZI K68</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" href="./assets/icons/brand-mark.png">
+  <link rel="apple-touch-icon" href="./assets/icons/icon-192.png">
+  <link rel="stylesheet" href="./src/styles/main.css">
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-mark" viewBox="0 0 24 24"><path d="M4 18V6l8 7 8-7v12" stroke-width="2.5"/></symbol>
+    <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="3"/><path d="M6.5 10h.01m3.65 0h.01m3.65 0h.01m3.65 0h.01M6.5 14h.01m3 0h5m3 0h.01"/></symbol>
+    <symbol id="i-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2m0 15v2M2.5 12h2m15 0h2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4m0-13.4-1.4 1.4M6.7 17.3l-1.4 1.4"/></symbol>
+    <symbol id="i-macro" viewBox="0 0 24 24"><path d="m13.5 2.5-9 11h6l-1 8 10-12h-7z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle class="icon-fill" cx="9" cy="7" r="2"/><circle class="icon-fill" cx="15" cy="12" r="2"/><circle class="icon-fill" cx="10" cy="17" r="2"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16"/></symbol>
+    <symbol id="i-unplug" viewBox="0 0 24 24"><path d="M9 3v4m6-4v4M7 8h10v3a5 5 0 0 1-10 0V8Zm5 8v5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.7 8.7 0 0 1 10 3.5 8.8 8.8 0 1 0 20.5 14Z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  </svg>
+  <noscript><p class="noscript">请开启 JavaScript 以使用 M HUB。</p></noscript>
+  <main id="connect-landing" class="connect-landing">
+    <section class="landing-card glass" aria-labelledby="landing-title">
+      <div class="brand-lockup">
+        <span class="brand-mark"><img src="./assets/icons/brand-mark.png" class="brand-mark-img" alt="" width="40" height="40"></span>
+        <span class="brand-name">M HUB</span>
+      </div>
+      <h1 id="landing-title">KZZI K68</h1>
+      <p class="landing-intro" data-i18n="landing_intro">连接键盘，开始设置按键、灯效和宏。</p>
+      <div id="landing-keyboard" class="keyboard-canvas-host landing-keyboard" role="img" aria-label="KZZI K68"></div>
+      <p class="connection-types" data-i18n="connection_types">2.4G 无线接收器 · USB 有线 · 蓝牙</p>
+      <button type="button" id="btn-connect-hid" class="btn btn-primary landing-connect" disabled>
+        <span data-i18n="connect_main">连接我的键盘</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+      </button>
+      <button type="button" id="btn-preview" class="btn offline-link" data-i18n="preview_link" disabled>暂未连接设备？先离线预览界面</button>
+      <p id="landing-status" class="landing-status" role="status" hidden></p>
+    </section>
+  </main>
+  <div id="workbench" class="mhub-shell" hidden>
+    <aside class="mhub-sidebar glass">
+      <div class="brand-lockup">
+        <span class="brand-mark"><img src="./assets/icons/brand-mark.png" class="brand-mark-img" alt="" width="40" height="40"></span>
+        <div><div class="brand-name">M HUB</div><div id="sidebar-model" class="sidebar-model">KZZI K68</div></div>
+      </div>
+      <nav class="sidebar-nav" id="sidebar-nav" aria-label="M HUB">
+        <button type="button" class="nav-item" data-tab="keymap">
+          <img src="./assets/icons/nav-keymap.png" class="nav-icon-img" alt="" width="24" height="24"><span data-i18n="nav_keymap">按键设置</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="lighting">
+          <img src="./assets/icons/nav-lighting.png" class="nav-icon-img" alt="" width="24" height="24"><span data-i18n="nav_lighting">灯效设置</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="macro">
+          <img src="./assets/icons/nav-macro.png" class="nav-icon-img" alt="" width="24" height="24"><span data-i18n="nav_macro">宏管理</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="settings">
+          <img src="./assets/icons/nav-settings.png" class="nav-icon-img" alt="" width="24" height="24"><span data-i18n="nav_settings">设备设置</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-device-card">
+          <div class="sdc-header"><span data-i18n="device_connection">设备连接</span><span id="device-transport" class="transport-chip">离线</span></div>
+          <div class="sdc-battery" id="device-battery-row" hidden><span id="battery-label" data-i18n="device_battery">电量</span><span id="device-battery-value">—</span></div>
+          <progress id="device-battery" class="battery-meter" max="100" value="0" aria-labelledby="battery-label" hidden></progress>
+        </div>
+        <div class="sidebar-tools">
+          <button type="button" id="btn-lang-toggle" class="tool-btn" aria-label="Switch language" title="Switch language">EN</button>
+          <button type="button" id="btn-theme-toggle" class="tool-btn"><img src="./assets/icons/set-sleep.png" class="tool-icon-img" alt="" width="20" height="20"></button>
+          <button type="button" id="btn-toggle-drawer" class="tool-btn" data-i18n-label="nav_protocol" aria-expanded="false" aria-controls="protocol-drawer">
+            <svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>
+          </button>
+          <button type="button" id="btn-connection-tool" class="tool-btn"><svg class="icon" aria-hidden="true"><use href="#i-unplug"/></svg></button>
+        </div>
+      </div>
+    </aside>
+    <main class="mhub-main">
+      <header class="mhub-header glass">
+        <div class="header-context">
+          <h1 id="module-title">按键设置</h1>
+          <div class="seg-pills profile-pills" id="profile-pills" role="group" data-i18n-label="profile_group">
+            <button type="button" class="seg-pill" data-profile="0">方案 1</button>
+            <button type="button" class="seg-pill" data-profile="1">方案 2</button>
+            <button type="button" class="seg-pill" data-profile="2">方案 3</button>
+            <button type="button" class="seg-pill" data-profile="3">方案 4</button>
+          </div>
+        </div>
+        <div class="header-status">
+          <button type="button" id="sync-status" class="sync-pill" role="status" data-state="preview"><span id="sync-label">离线预览</span></button>
+          <button type="button" id="btn-connect-preview" class="btn btn-outline-accent btn-xs" data-i18n="connect_short">连接键盘</button>
+        </div>
+      </header>
+      <div id="upload-progress-bar" data-phase="idle" aria-hidden="true">
+        <div class="upload-progress-content">
+          <div class="upload-progress-glass glass">
+            <span class="upload-spinner" aria-hidden="true"></span>
+            <span id="upload-progress-label"></span>
+            <div id="upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+              <span class="upload-progress-fill"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="sleep-banner" class="sleep-banner glass" data-i18n="sleep_banner" role="status" hidden>键盘休眠中，请按键盘任意键唤醒</div>
+      <div id="singleton-banner" class="singleton-banner glass" role="alert" hidden>
+        <span data-i18n="singleton_banner">M HUB 已在另一个标签页打开。为避免同时写入导致配置互相覆盖，本标签页已暂停同步。</span>
+        <button type="button" id="btn-singleton-takeover" class="btn btn-primary btn-xs" data-i18n="singleton_takeover">切换到此标签页接管</button>
+      </div>
+      <section id="keyboard-stage-section" class="keyboard-stage-section glass" aria-label="KZZI K68">
+        <div class="stage-toolbar" id="keyboard-stage-toolbar"></div>
+        <div class="stage-body">
+          <div id="keyboard-canvas-host" class="keyboard-canvas-host"></div>
+          <aside id="keyboard-stage-rail" class="stage-layer-rail" hidden></aside>
+        </div>
+      </section>
+      <section class="workbench-section glass" id="workbench-section">
+        <div id="panel-keymap" class="tab-panel"></div>
+        <div id="panel-lighting" class="tab-panel" hidden></div>
+        <div id="panel-macro" class="tab-panel" hidden></div>
+        <div id="panel-settings" class="tab-panel" hidden></div>
+      </section>
+    </main>
+    <section id="protocol-drawer" class="protocol-drawer glass" data-i18n-label="nav_protocol" aria-hidden="true" inert></section>
+  </div>
+  <input type="file" id="file-import-input" accept=".json,.dct,.dse" hidden>
+  <div id="key-tooltip" class="key-tooltip glass hidden" role="tooltip"></div>
+  <dialog id="modal-card" class="modal-card glass" aria-labelledby="modal-title"></dialog>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+  <script>
+    if (location.protocol === "file:") {
+      const status = document.getElementById("landing-status");
+      status.textContent = "请运行 server.py，从 localhost 打开 M HUB。";
+      status.hidden = false;
+    }
+  </script>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
