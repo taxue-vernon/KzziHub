@@ -266,8 +266,20 @@ export class VirtualKzziDevice {
 
       if (cmdId === G5_CMD.READ_PSD) {
         resp.set(this.psd, 8);
+      } else if (cmdId === G5_CMD.READ_KEY_MATRIX) {
+        const src = this.layerMatrices[subCmd & 0x03];
+        resp.set(src.subarray(0, Math.min(src.length, chunkLen)), 8);
       } else if (cmdId === G5_CMD.READ_LED_CONFIG) {
         resp.set(this.config128, 8);
+      } else if (cmdId === G5_CMD.READ_MACRO) {
+        const start = pageIdx * 512;
+        resp.set(this.macroBuffer.subarray(start, Math.min(this.macroBuffer.length, start + chunkLen)), 8);
+      } else if (cmdId === G5_CMD.READ_CUSTOM_RGB) {
+        const grp = this.customRgbGroups[subCmd % 10];
+        resp.set(grp.subarray(0, Math.min(grp.length, chunkLen)), 8);
+      } else if (cmdId === G5_CMD.READ_PALETTE) {
+        const start = pageIdx * 512;
+        resp.set(this.paletteBuffer.subarray(start, Math.min(this.paletteBuffer.length, start + chunkLen)), 8);
       } else if (cmdId === G5_CMD.READ_BATTERY) {
         resp[8] = this.batteryLevel & 0xff;
         resp[9] = this.charging ? 0x10 : 0x00;
@@ -345,20 +357,39 @@ export class VirtualKzziDevice {
       return;
     }
 
-    // Read commands: `0x07` (Online), `0x05` (Psd), `0x44` (128B Config), `0x4A` (Battery)
+    // Read commands: `0x07` (Online), `0x05` (Psd), `0x41` (Keymap), `0x42` (Custom RGB),
+    //                `0x43` (Macro 512B block), `0x44` (128B Config), `0x49` (Palette), `0x4A` (Battery)
     if (
       cmdId === W3632_CMD.READ_ONLINE ||
       cmdId === W3632_CMD.READ_PSD ||
+      cmdId === W3632_CMD.READ_KEY_MATRIX ||
+      cmdId === W3632_CMD.READ_CUSTOM_RGB ||
+      cmdId === W3632_CMD.READ_MACRO ||
       cmdId === W3632_CMD.READ_LED_CONFIG ||
+      cmdId === W3632_CMD.READ_PALETTE ||
       cmdId === W3632_CMD.READ_BATTERY
     ) {
+      const reqSubCmd = (subAndLen >>> 4) & 0x0f;
       let respPayload;
+      let respSubCmd = 0;
       if (cmdId === W3632_CMD.READ_ONLINE) {
         respPayload = Uint8Array.from([this.online ? 0x01 : 0x00]);
       } else if (cmdId === W3632_CMD.READ_PSD) {
         respPayload = this.psd;
+      } else if (cmdId === W3632_CMD.READ_KEY_MATRIX) {
+        respSubCmd = reqSubCmd & 0x03;
+        respPayload = this.layerMatrices[respSubCmd];
+      } else if (cmdId === W3632_CMD.READ_CUSTOM_RGB) {
+        respSubCmd = reqSubCmd % 10;
+        respPayload = this.customRgbGroups[respSubCmd];
+      } else if (cmdId === W3632_CMD.READ_MACRO) {
+        respSubCmd = reqSubCmd & 0x07;
+        const start = respSubCmd * 512;
+        respPayload = this.macroBuffer.subarray(start, Math.min(this.macroBuffer.length, start + 512));
       } else if (cmdId === W3632_CMD.READ_LED_CONFIG) {
         respPayload = this.config128;
+      } else if (cmdId === W3632_CMD.READ_PALETTE) {
+        respPayload = this.paletteBuffer;
       } else {
         respPayload = Uint8Array.from([this.batteryLevel & 0xff, this.charging ? 0x10 : 0x00]);
       }
@@ -371,7 +402,7 @@ export class VirtualKzziDevice {
         rx20[1] = cmdId;
         rx20[2] = nPkts & 0x7f;
         rx20[3] = i & 0xff;
-        rx20[4] = slice.length & 0x0f;
+        rx20[4] = (((respSubCmd & 0x0f) << 4) | (slice.length & 0x0f)) & 0xff;
         rx20.set(slice, 5);
         rx20[19] = computeWirelessChecksum(rx20);
         this._dispatchInputReport(0x13, rx20.subarray(1));

@@ -1096,6 +1096,11 @@ button.kb-key:active,
   font-size: 11px;
   white-space: nowrap;
 }
+.baseline-hint-pill.is-synced {
+  background: var(--success-bg);
+  color: var(--success);
+  font-weight: 620;
+}
 
 .macro-capacity { padding: 0 14px 10px; display: grid; gap: 5px; }
 .macro-capacity-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-secondary); }

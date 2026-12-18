@@ -218,6 +218,7 @@ class KzziMHubApp {
     this.autoRetryCount = 0;
     this.autoRetryTimer = null;
     this.userDisconnected = false;
+    this.hardwareSynced = false;
     this.tabId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2);
     this.tabLocked = false;
     this.isPrimaryTab = false;
@@ -515,10 +516,7 @@ class KzziMHubApp {
       (snapshot.psd && Catalog.getDeviceByPsd(snapshot.psd)) ?? this.getActiveDevice();
     await this.protocol.setDeviceMeta(device, Catalog.getLayoutByPid(device.id));
     this.activePid = device.id;
-    const needsBaselineConfirm = !this.baselineConfirmed;
-    if (needsBaselineConfirm) {
-      await this._discoverLocal().catch(() => {});
-    }
+    this.hardwareSynced = false;
     if (snapshot.hidDevice !== this.protocol.hidDevice) return;
     this.failedWrites.clear();
     this.failedJobs.clear();
@@ -530,12 +528,151 @@ class KzziMHubApp {
     this.protocol.syncCachedLayers(this.getActiveProfile().layers, this.getActiveLayout());
     if (this.baselineReady && this.baselineConfirmed) this._persist();
     this._showWorkbench();
-    if (needsBaselineConfirm) {
-      this._openBaselineConfirmModal();
-    } else {
-      await this._migrateFnCtrl();
+
+    let hwReadOk = false;
+    if (this.baselineReady && device.fwType !== 0) {
+      hwReadOk = await this._syncHardwareProfileOnConnect(
+        snapshot.hidDevice,
+        snapshot.lighting?.customGroup ?? this.getActiveProfile().lighting.customGroup ?? 0
+      );
+    }
+    if (snapshot.hidDevice !== this.protocol.hidDevice) return;
+
+    if (!hwReadOk) {
+      const needsBaselineConfirm = !this.baselineConfirmed;
+      if (needsBaselineConfirm) {
+        await this._discoverLocal().catch(() => {});
+        if (snapshot.hidDevice !== this.protocol.hidDevice) return;
+        this._openBaselineConfirmModal();
+      } else {
+        await this._migrateFnCtrl();
+      }
     }
     if (!this.baselineReady && !snapshot.online && this.protocol.client.online) void this._readOnWake();
+  }
+
+  async _syncHardwareProfileOnConnect(hidDevice, customGroup = 0) {
+    if (!this.protocol.isLiveHid || !this.protocol.telemetry.online) return false;
+    this.wakeReading = true;
+    this._renderSync();
+    try {
+      const hw = await this.protocol.readHardwareProfile({
+        layout: this.getActiveLayout(),
+        customGroup,
+      });
+      if (hidDevice !== this.protocol.hidDevice) return false;
+      if (!hw?.supported) return false;
+      this._applyHardwareProfile(hw);
+      this.switchTab(this.activeTab);
+      if (this.snapshotList.length === 0) {
+        void this._saveSnapshot("hw", this.getActiveProfile().name || "K68");
+      }
+      const macroCount = Array.isArray(hw.macros) ? hw.macros.length : 0;
+      const msg = L(this.lang, "hw_readback_synced")
+        .replace("{layers}", String(hw.layersRead ?? 4))
+        .replace("{macros}", String(macroCount));
+      this.showToast(msg, "info", { duration: 4200 });
+      return true;
+    } catch (error) {
+      console.debug("KzziHub hardware profile readback:", error);
+      return false;
+    } finally {
+      this.wakeReading = false;
+      this._drainSaves();
+      this._renderSync();
+    }
+  }
+
+  _applyHardwareProfile(hw) {
+    if (!hw?.supported) return false;
+    const profile = this.getActiveProfile();
+    const device = this.getActiveDevice();
+    const layout = this.getActiveLayout();
+    const modes = device.lighting?.modes ?? [];
+
+    if (Array.isArray(hw.layers) && !this.pending.has("profile") && !this.pending.has("osLayers")) {
+      const normalized = normalizeLayers(hw.layers, layout, false);
+      const l0 = normalized[0] || {};
+      const isMacHw =
+        l0[56]?.type === 0x02 && l0[56]?.code1 === 0xa4 &&
+        l0[57]?.type === 0x02 && l0[57]?.code1 === 0x5b;
+      if (isMacHw) {
+        profile.osLayerMode = profile.settings.osMode = "mac";
+        profile.macLayers = normalized;
+        profile.layers = profile.macLayers;
+      } else {
+        profile.osLayerMode = profile.settings.osMode = "win";
+        profile.winLayers = normalized;
+        profile.layers = profile.winLayers;
+      }
+    }
+
+    if (hw.customRgb instanceof Map && !this.pending.has("customRgb") && !this.pending.has("profile")) {
+      profile.customRgb = new Map(hw.customRgb);
+    }
+
+    if (Array.isArray(hw.macros) && !this.pending.has("macros") && !this.pending.has("profile")) {
+      const prevByName = new Map(this.macros.map((m) => [m.name, m]));
+      const hydrated = hw.macros.map((m, index) => {
+        const prev = prevByName.get(m.name);
+        return {
+          ...m,
+          id: prev?.id ?? m.id ?? `macro_hw_${index + 1}`,
+          loopMode: prev?.loopMode ?? m.loopMode ?? 0,
+          cycles: prev?.cycles ?? m.cycles ?? 1,
+        };
+      });
+      this.macros = normalizeMacros(hydrated);
+      // Link any decoded hardware macro key bindings (`type === 0x0a`) to their hydrated macro IDs
+      for (const layerMap of profile.layers) {
+        for (const binding of Object.values(layerMap)) {
+          if (binding?.type === 0x0a) {
+            const idx0 = (((binding.code2 ?? 0) & 0xff) || binding.code1 || 1) - 1;
+            if (this.macros[idx0]) binding.macroId = this.macros[idx0].id;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(hw.modePalettes) && !this.pending.has("lighting") && !this.pending.has("profile")) {
+      const speedMax = device.lighting?.speedMax ?? (device.fwType === 0 ? 5 : 4);
+      for (let i = 0; i < profile.modeConfigs.length; i++) {
+        const hwPal = hw.modePalettes[i];
+        if (!Array.isArray(hwPal) || hwPal.length < 7) continue;
+        const existing = profile.modeConfigs[i] || {
+          brightness: device.lighting?.defBri ?? 4,
+          speed: device.lighting?.speedDefault ?? speedMax,
+          direction: 0,
+          rainbow: true,
+          colorSlot: 0,
+        };
+        const slot = Number.isInteger(existing.colorSlot) && existing.colorSlot >= 0 && existing.colorSlot < 7
+          ? existing.colorSlot : 0;
+        const hex = COLOR.test(hwPal[slot]) ? hwPal[slot].toLowerCase() : existing.colorHex;
+        profile.modeConfigs[i] = {
+          ...existing,
+          palette: hwPal.slice(0, 7).map((c, idx) => COLOR.test(c) ? c.toLowerCase() : DEFAULT_MODE_PALETTE_7[idx]),
+          colorHex: hex,
+          colorEdited: COLOR.test(hex),
+        };
+      }
+      const activeIdx = modes.find((m) => m.id === profile.lighting.modeId)?.zeroIndex;
+      const activeCfg = activeIdx != null ? profile.modeConfigs[activeIdx] : null;
+      if (activeCfg && COLOR.test(activeCfg.colorHex)) {
+        profile.lighting.colorHex = activeCfg.colorHex;
+        profile.lighting.colorEdited = true;
+      }
+    }
+
+    this.hardwareSynced = true;
+    this.baselineConfirmed = true;
+    this.fnCtrlMigrated = true;
+    try {
+      localStorage.setItem(BASELINE_CONFIRMED_KEY, "1");
+      localStorage.setItem(FN_CTRL_MIGRATION_KEY, "1");
+    } catch {}
+    this._persist();
+    return true;
   }
 
   _confirmBaseline(showNotice = true) {
@@ -582,6 +719,7 @@ class KzziMHubApp {
   async _preview() {
     if (this.connectionBusy) return;
     this.connectionBusy = true;
+    this.hardwareSynced = false;
     try {
       await this.protocol.connectPreview();
       this.protocol.syncCachedLayers(this.getActiveProfile().layers, this.getActiveLayout());
@@ -604,6 +742,7 @@ class KzziMHubApp {
     this._clearSaves();
     clearTimeout(this.autoRetryTimer);
     this.baselineReady = false;
+    this.hardwareSynced = false;
     this.writeConfirmation = null;
     clearTimeout(this.confirmationTimer);
     this._renderSync();
@@ -645,7 +784,16 @@ class KzziMHubApp {
         this._mergeSnapshot(snapshot);
         if (this.baselineConfirmed) this._persist();
         this.switchTab(this.activeTab);
-        if (this.baselineConfirmed) await this._migrateFnCtrl();
+        if (!this.hardwareSynced && this.getActiveDevice().fwType !== 0) {
+          const hidDevice = this.protocol.hidDevice;
+          const customGroup = snapshot.lighting?.customGroup ?? this.getActiveProfile().lighting.customGroup ?? 0;
+          const hw = await this.protocol.readHardwareProfile({ layout: this.getActiveLayout(), customGroup }).catch(() => null);
+          if (hidDevice === this.protocol.hidDevice && hw?.supported) {
+            this._applyHardwareProfile(hw);
+            this.switchTab(this.activeTab);
+          }
+        }
+        if (this.baselineConfirmed && !this.hardwareSynced) await this._migrateFnCtrl();
       }
     } catch (error) {
       if (this.protocol.isLiveHid) this.showToast(error.message, "warn");
@@ -1241,6 +1389,7 @@ class KzziMHubApp {
       currentBindingLabel: bindingLabel,
       currentBinding: eff,
       macros: this.macros,
+      hardwareSynced: this.protocol.isLiveHid && this.hardwareSynced,
     });
 
     if (this.activeTab === "keymap") {
@@ -1514,7 +1663,11 @@ class KzziMHubApp {
     if (confirmation) {
       label = `✓ ${L(this.lang, "upload_done")} (${confirmation.lastDurationMs} ms)`;
     } else if (phase === "reading") {
-      label = L(this.lang, "sync_reading");
+      if (sync.op === "profile_read" && pct !== null) {
+        label = `${L(this.lang, "sync_reading_hw")} · ${sync.sent} / ${sync.total} (${pct}%)`;
+      } else {
+        label = L(this.lang, "sync_reading");
+      }
     } else {
       const operation = WRITE_LABELS[sync.label] ?? WRITE_LABELS[sync.op] ?? "general";
       label = L(this.lang, `upload_${operation}`);
@@ -1552,7 +1705,9 @@ class KzziMHubApp {
       ? Math.round(Math.min(1, Math.max(0, sync.progress)) * 100) : null;
     const text = state === "writing" && pct !== null
       ? L(this.lang, "sync_percent").replace("{percent}", pct)
-      : L(this.lang, state === "reading" ? "sync_reading_short" : `sync_${state}`);
+      : state === "reading" && sync.op === "profile_read" && pct !== null
+        ? L(this.lang, "sync_reading_percent").replace("{percent}", pct)
+        : L(this.lang, state === "reading" ? "sync_reading_short" : `sync_${state}`);
     const syncPill = this.$("sync-status");
     syncPill.dataset.state = state;
     if (state === "error" && this.failedJobs.size) {

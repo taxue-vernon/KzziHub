@@ -594,6 +594,52 @@ export function buildPaletteBuffer({
 }
 
 /**
+ * Decodes a per-mode 7-color RGB palette buffer (`cmd 0x49` wireless / `cmd 0x8A` wired)
+ * back into `Array<string[] | null>` indexed by 0-based `modeIndex`.
+ * All-zero mode slots (unused / uninitialized) return `null` so default UI swatches are preserved.
+ */
+export function parsePaletteBuffer(
+  buffer,
+  { modes = null, modeCount = 19, fwType = 1, rgbOrder = K68_RGB_ORDER } = {}
+) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer || 0);
+  const modeList = Array.isArray(modes) ? modes : [];
+  const totalModes = Math.max(modeList.length, Number(modeCount) || 19);
+  const [iR, iG, iB] = rgbOrder;
+  const palettes = new Array(totalModes).fill(null);
+
+  for (let m = 0; m < totalModes; m++) {
+    const modeEntry = modeList[m];
+    if (fwType === 2 && modeEntry?.isOff) continue;
+    const hwSlot =
+      fwType === 2
+        ? Number(modeEntry?.flags?.hw || modeEntry?.hwMode || (m + 1))
+        : m + 1;
+    if (hwSlot <= 0) continue;
+    const slotBase = hwSlot * 21;
+    if (slotBase + 21 > bytes.length) continue;
+
+    let anyNonZero = false;
+    for (let k = 0; k < 21; k++) {
+      if (bytes[slotBase + k] !== 0) {
+        anyNonZero = true;
+        break;
+      }
+    }
+    if (!anyNonZero) continue;
+
+    const colors = [];
+    for (let c = 0; c < 7; c++) {
+      const p = slotBase + c * 3;
+      colors.push(rgbToHex(bytes[p + iR], bytes[p + iG], bytes[p + iB]));
+    }
+    palettes[m] = colors;
+  }
+
+  return palettes;
+}
+
+/**
  * Normalizes a `Map<matrixIndex, hexOrRgb>` or plain object `{ [matrixIndex]: hexOrRgb }`
  * into a dense array of 126 `[r, g, b]` triples indexed by `matrixIndex` (`0..125`).
  */

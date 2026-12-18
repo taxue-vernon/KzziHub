@@ -469,6 +469,62 @@ export function buildLayerMatrixBuffer({
 }
 
 /**
+ * Decodes a 504-byte (`126 * uint32 LE`) hardware key matrix buffer back into a sparse
+ * `{ [slotIndex]: { type, code1, code2, ... } }` overrides map matching `app.js` profiles.
+ * Entries that match the factory default DWORD for `(keyDef, layer, fwType)` are omitted
+ * so unmodified keys stay clean (no false remapped badges).
+ */
+export function parseLayerMatrixBuffer(
+  matrix504,
+  { layer = 0, layout = null, fwType = 1, fnNotToSet = true, defaultLayerBindings = null } = {}
+) {
+  const bytes = matrix504 instanceof Uint8Array ? matrix504 : new Uint8Array(matrix504 || 0);
+  const overrides = {};
+  if (bytes.length < 4 || !layout?.keys?.length) return overrides;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  for (let slot = 0; slot < layout.keys.length; slot++) {
+    const keyDef = layout.keys[slot];
+    const mIdx =
+      layer === 1 && keyDef.fn1MatrixIndex != null
+        ? keyDef.fn1MatrixIndex
+        : layer === 2 && keyDef.fn2MatrixIndex != null
+          ? keyDef.fn2MatrixIndex
+          : keyDef.matrixIndex;
+    if (mIdx == null || mIdx < 0 || mIdx * 4 + 4 > bytes.length) continue;
+
+    const dword = view.getUint32(mIdx * 4, true);
+
+    let factoryBinding = null;
+    if (layer === 0) {
+      factoryBinding = keyDef.defaultAction || { type: 0x02, code1: keyDef.vkCode || 0, code2: 0 };
+    } else {
+      const defB =
+        defaultLayerBindings?.[slot] ||
+        keyDef.defaultAction || { type: 0x02, code1: keyDef.vkCode || 0, code2: 0 };
+      const isMirroredFn =
+        fnNotToSet && defB && defB.type === 0x02 && (defB.code1 === 0xfa || defB.code1 === 0xfb);
+      if (isMirroredFn) {
+        factoryBinding = defB;
+      } else if (layer === 1) {
+        factoryBinding = keyDef.fn1Action || null;
+      } else if (layer === 2) {
+        factoryBinding = keyDef.fn2Action || null;
+      } else {
+        factoryBinding = null;
+      }
+    }
+
+    const factoryDword = factoryBinding ? encodeBindingToHwDword(factoryBinding, fwType) : 0x00000000;
+    if (dword === factoryDword) continue;
+
+    overrides[keyDef.slotIndex ?? slot] = decodeHwDwordToBinding(dword, fwType);
+  }
+
+  return overrides;
+}
+
+/**
  * Decodes a 16-byte `KeySlot` record from `pro.dct` (`+0x38 + layer*0x840 + slot*16`)
  * into a normalized UI `{ type, code1, code2 }` binding tuple (or `null` if unset/empty).
  *

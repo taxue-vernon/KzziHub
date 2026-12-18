@@ -199,7 +199,7 @@ export class KeymapPanel {
     this.renderPanel();
   }
 
-  setState({ lang, device, activeLayer, osLayerMode, tapEnabled, selectedKey, currentBindingLabel, currentBinding, macros }) {
+  setState({ lang, device, activeLayer, osLayerMode, tapEnabled, selectedKey, currentBindingLabel, currentBinding, macros, hardwareSynced }) {
     if (lang) this.lang = lang;
     if (device !== undefined) this.device = device;
     if (activeLayer !== undefined) this.activeLayer = activeLayer;
@@ -209,6 +209,7 @@ export class KeymapPanel {
     if (selectedKey !== undefined) this.selectedKey = selectedKey;
     if (currentBindingLabel !== undefined) this.currentBindingLabel = currentBindingLabel;
     if (currentBinding !== undefined) this.currentBinding = currentBinding;
+    if (hardwareSynced !== undefined) this.hardwareSynced = Boolean(hardwareSynced);
     if (osChanged && !this.panelEl.hidden) this._renderBodyOnly();
     else if (currentBinding !== undefined) this._highlightVirtualBinding(this.panelEl);
     if (macros !== undefined) {
@@ -245,7 +246,7 @@ export class KeymapPanel {
     this.toolbarEl.innerHTML = `
       <div class="toolbar-group">
         ${keyInfoHtml}
-        <span class="baseline-hint-pill" title="${escapeHtml(L("baseline_notice"))}">${escapeHtml(L("baseline_notice"))}</span>
+        <span class="baseline-hint-pill${this.hardwareSynced ? " is-synced" : ""}" title="${escapeHtml(L(this.hardwareSynced ? "hw_synced_tip" : "baseline_notice"))}">${escapeHtml(L(this.hardwareSynced ? "hw_synced_notice" : "baseline_notice"))}</span>
       </div>
       <div class="toolbar-group">
         <button type="button" class="btn btn-ghost btn-xs" id="btn-reset-single-key" ${!this.selectedKey ? "disabled" : ""}>

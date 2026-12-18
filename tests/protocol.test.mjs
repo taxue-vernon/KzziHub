@@ -9,9 +9,12 @@ import {
   encodeBindingToHwDword,
   decodeHwDwordToBinding,
   buildLayerMatrixBuffer,
+  parseLayerMatrixBuffer,
   buildConfig128,
   parseConfig128,
   hasValidConfig128Signature,
+  buildPaletteBuffer,
+  parsePaletteBuffer,
   compileMacroBufferG5,
   decompileMacroBufferG5,
   measureMacroBufferUsage,
@@ -248,4 +251,109 @@ test("Wireless3632Transport.read heals 2.4G RF drops & bad checksums across retr
   assert.equal(emptyReqCount, 2, "maxEmptyRetries=1 must stop after 2 attempts when 0 packets arrive");
 
   await transport.close();
+});
+
+test("Full hardware readback round-trips 4 keymap layers, multi-block macros, custom RGB & palettes on 2.4G and USB", async () => {
+  // 1. Direct decoder sanity checks
+  const palBuf = buildPaletteBuffer({
+    modes: k68Device.lighting.modes,
+    modeCount: 19,
+    modePalettes: { 2: ["#123456", "#00ff00", "#0000ff", "#ffff00", "#00ffff", "#ff00ff", "#ffffff"] },
+    fwType: 1,
+    rgbOrder: k68Device.lighting.rgbOrder,
+  });
+  const parsedPal = parsePaletteBuffer(palBuf, {
+    modes: k68Device.lighting.modes,
+    modeCount: 19,
+    fwType: 1,
+    rgbOrder: k68Device.lighting.rgbOrder,
+  });
+  assert.equal(parsedPal[2][0], "#123456");
+  assert.equal(parsedPal[0][0], "#ff0000");
+
+  // Build both a compact (<512B) macro set and a multi-block (>512B) macro set
+  const compactMacros = [
+    {
+      id: "m1",
+      name: "快速复制换行 (Copy+Line)",
+      events: [
+        { kind: "keydown", vk: 0x43, hid: 0x06 },
+        { kind: "delay", delayMs: 25 },
+        { kind: "keyup", vk: 0x43, hid: 0x06 },
+      ],
+    },
+  ];
+  const multiBlockMacros = [
+    {
+      id: "mb1",
+      name: "LongComboA",
+      events: Array.from({ length: 160 }, (_, i) => ({
+        kind: i % 2 === 0 ? "keydown" : "keyup",
+        vk: 0x41,
+        hid: 0x04,
+      })),
+    },
+    {
+      id: "mb2",
+      name: "LongComboB",
+      events: [
+        { kind: "keydown", vk: 0x42, hid: 0x05 },
+        { kind: "keyup", vk: 0x42, hid: 0x05 },
+      ],
+    },
+  ];
+
+  for (const mode of ["w3632", "g5"]) {
+    const dev = new VirtualKzziDevice({ deviceMeta: k68Device, transportMode: mode });
+    const writer = new KzziHidClient({ deviceMeta: k68Device, layout: k68Layout });
+    await writer.connectDevice(dev);
+
+    // Seed all 4 factory layers onto the virtual flash, then apply custom remaps
+    await writer.writeKeymap(0, { 0: { type: 2, code1: 0xc0, code2: 0 } }, { layout: k68Layout }); // Esc -> `~
+    await writer.writeKeymap(1, { 14: { type: 2, code1: 0x24, code2: 0 } }, { layout: k68Layout }); // FN1 Del -> Home
+    await writer.writeKeymap(2, {}, { layout: k68Layout });
+    await writer.writeKeymap(3, { 58: { type: 2, code1: 0x0d, code2: 0 } }, { layout: k68Layout }); // Tap Space -> Enter
+
+    // Write custom per-key RGB and single-color palette
+    await writer.writeCustomRgb(new Map([[1, "#ff2288"], [7, "#00ccff"]]), {
+      deviceMeta: k68Device,
+      customGroup: 0,
+    });
+    await writer.setLighting({ modeId: 2, rainbow: false, colorHex: "#123456" });
+
+    // Write compact macros first (<512B -> should read only 1 block on 2.4G!)
+    await writer.writeMacro(compactMacros);
+    await writer.disconnect();
+
+    // Reconnect with a brand-new KzziHidClient instance (zero local cache!)
+    const reader = new KzziHidClient({ deviceMeta: k68Device, layout: k68Layout });
+    await reader.connectDevice(dev);
+    const hwCompact = await reader.readHardwareProfile({ layout: k68Layout, customGroup: 0 });
+    assert.equal(hwCompact.supported, true, `${mode} readHardwareProfile must succeed`);
+    assert.equal(hwCompact.layersRead, 4);
+    assert.equal(hwCompact.layers[0][0]?.code1, 0xc0, `${mode} L0 Esc remap must round-trip`);
+    assert.equal(hwCompact.layers[0][1], undefined, `${mode} unmodified factory key must stay sparse`);
+    assert.equal(hwCompact.layers[1][14]?.code1, 0x24, `${mode} FN1 Del remap must round-trip`);
+    assert.equal(hwCompact.layers[3][58]?.code1, 0x0d, `${mode} Tap layer remap must round-trip`);
+    assert.equal(hwCompact.customRgb.get(1), "#ff2288");
+    assert.equal(hwCompact.customRgb.get(7), "#00ccff");
+    assert.equal(hwCompact.modePalettes[1][0], "#123456");
+    assert.equal(hwCompact.macroBlocksRead, 1, `${mode} compact macros must finish in 1 block`);
+    assert.equal(hwCompact.macros.length, 1);
+    assert.equal(hwCompact.macros[0].name, "快速复制换行 (Copy+Line)");
+
+    // Now test multi-block macros (>512B -> automatically reads >= 2 blocks!)
+    await reader.writeMacro(multiBlockMacros);
+    const hwMulti = await reader.readHardwareProfile({ layout: k68Layout, customGroup: 0 });
+    assert.ok(hwMulti.macroBlocksRead >= 2, `${mode} multi-block macros must auto-read >= 2 blocks`);
+    assert.equal(hwMulti.macros.length, 2);
+    assert.equal(hwMulti.macros[0].name, "LongComboA");
+    assert.equal(hwMulti.macros[1].name, "LongComboB");
+
+    // Also verify parseLayerMatrixBuffer directly matches L0
+    const directL0 = parseLayerMatrixBuffer(hwMulti.rawMatrices[0], { layer: 0, layout: k68Layout, fwType: 1 });
+    assert.equal(directL0[0]?.code1, 0xc0);
+
+    await reader.disconnect();
+  }
 });

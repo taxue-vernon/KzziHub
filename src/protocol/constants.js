@@ -146,9 +146,13 @@ export const G5_CMD = Object.freeze({
   WRITE_OPEN_URL: 0x12,     // subCmd = 0, ASCII URL bytes (up to 81B)
 
   READ_PSD: 0x82,           // subCmd = 1, 6B Psd signature
+  READ_KEY_MATRIX: 0x83,    // subCmd = layer (0..3), 504B (126 * uint32 LE)
   READ_LED_CONFIG: 0x84,    // subCmd = 0, 128B config block (0x5A, 0xA5 at [126..127])
+  READ_MACRO: 0x85,         // subCmd = 0, up to 4096B compiled macro buffer
+  READ_CUSTOM_RGB: 0x86,    // subCmd = group (0..9), 378B planar custom RGB
   READ_BATTERY: 0x87,       // subCmd = 0, 2B [percent (0..100), chargeFlags]
   READ_REALTIME: 0x88,      // subCmd = 0
+  READ_PALETTE: 0x8a,       // subCmd = 0, (modeCount + 1) * 21B mode 7-color palettes
 });
 
 /**
@@ -166,7 +170,11 @@ export const W3632_CMD = Object.freeze({
   NOTIFY_EVENT: 0x0a,       // Async Input Report 0x13 notification (rx[5]=subEvent)
   WRITE_SCREEN_PARAM: 0x0b, // subCmd = 0, 14B SysParam
   WRITE_OPEN_URL: 0x12,     // subCmd = 0, ASCII URL bytes
+  READ_KEY_MATRIX: 0x41,    // Multi-packet read: argByte4=(layer<<4), 504B (36 Input Reports)
+  READ_CUSTOM_RGB: 0x42,    // Multi-packet read: argByte4=(group<<4), 378B planar (27 Input Reports)
+  READ_MACRO: 0x43,         // Multi-packet read: argByte4=(blockIdx<<4), 512B/block (37 Input Reports)
   READ_LED_CONFIG: 0x44,    // Multi-packet read: 128B (10 Input Reports)
+  READ_PALETTE: 0x49,       // Multi-packet read: (modeCount + 1) * 21B (35 Input Reports on K68)
   READ_BATTERY: 0x4a,       // Read 2B: [percent (0..100), statusFlags]
   WRITE_REALTIME_RGB: 0x88, // RLE color-grouped payload <=200B, fire-and-forget (no ACK)
 });

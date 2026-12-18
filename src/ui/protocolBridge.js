@@ -79,6 +79,14 @@ export class ProtocolBridge {
     return result;
   }
 
+  async readHardwareProfile(options = {}) {
+    const device = this.hidDevice;
+    if (!device) return null;
+    const result = await this.client.readHardwareProfile(options);
+    if (device !== this.hidDevice) return null;
+    return result;
+  }
+
   syncCachedLayers(layers, layout) {
     this.client.layout = layout;
     // Seed the in-memory matrix baseline without marking it as written.

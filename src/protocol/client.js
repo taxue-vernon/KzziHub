@@ -22,6 +22,7 @@ import {
   HW_MATRIX_BYTE_LENGTH,
   HW_CUSTOM_RGB_BYTE_LENGTH,
   HW_CONFIG128_BYTE_LENGTH,
+  HW_MACRO_MAX_BYTE_LENGTH,
   DEFAULT_MODE_PALETTE_7,
   resolvePidFromPsd,
   isWirelessVidPid,
@@ -31,6 +32,7 @@ import {
   encodeBindingToHwDword,
   decodeHwDwordToBinding,
   buildLayerMatrixBuffer,
+  parseLayerMatrixBuffer,
 } from "./actions.js";
 import {
   compileMacroBufferG5,
@@ -43,7 +45,9 @@ import {
   buildConfig128,
   parseConfig128,
   buildPaletteBuffer,
+  parsePaletteBuffer,
   buildCustomRgbBuffer,
+  parsePlanarCustomRgb,
   buildRealtimeRgbPayload,
   buildRkkbLedPacket,
   hexToRgb,
@@ -437,6 +441,7 @@ export class KzziHidClient {
     this._lastWrittenCustomRgb = new Map();
     this._pendingPalette = null;
     this._writtenModeColors = new Map();
+    this._cachedModePalettes = null;
     this._lastWrittenRkkbLed = null;
     this._lastWrittenUrl = null;
     this._lastWrittenMacro = null;
@@ -993,6 +998,314 @@ export class KzziHidClient {
     return this.readAll();
   }
 
+  /**
+   * Reads a single 504-byte keymap layer (`0..3`) directly from keyboard flash:
+   *  - Wireless 2.4G: `W3632_CMD.READ_KEY_MATRIX (0x41)` with `argByte4 = (layer << 4)` (36 packets)
+   *  - Wired G5:      `G5_CMD.READ_KEY_MATRIX (0x83)` with `subCmd = layer`
+   */
+  async _readLayerMatrixUnlocked(layer, { maxRetries = 4, onProgress = null } = {}) {
+    const l = Number(layer) & 0x03;
+    const fast = Boolean(this.transport?.fastTiming);
+    if (this.isWireless) {
+      return this.transport.read(W3632_CMD.READ_KEY_MATRIX, HW_MATRIX_BYTE_LENGTH, {
+        argByte4: (l << 4) & 0xf0,
+        maxRetries,
+        maxEmptyRetries: 1,
+        timeoutMs: fast ? 40 : 450,
+        label: `W24G_READ_KEY_MATRIX [Layer ${l}]`,
+        ...(onProgress ? { onProgress } : {}),
+      });
+    }
+    return this.transport.read(G5_CMD.READ_KEY_MATRIX, HW_MATRIX_BYTE_LENGTH, {
+      subCmd: l,
+      maxRetries: 1,
+      verifyCmd: true,
+      label: `G5_READ_KEY_MATRIX [Layer ${l}]`,
+      ...(onProgress ? { onProgress } : {}),
+    });
+  }
+
+  /**
+   * Reads compiled hardware macros (`0x43` wireless 512B blocks / `0x85` wired G5).
+   * Inspects Block 0's directory table (`firstOffset = count * 4`) first so keyboards with
+   * empty or compact macros (<512B) finish in a single block read instead of reading all 8 blocks!
+   */
+  async _readMacrosUnlocked({ maxRetries = 4, onProgress = null } = {}) {
+    const fast = Boolean(this.transport?.fastTiming);
+    const gapMs = fast ? 0 : 35;
+    const pause = () => (gapMs > 0 ? new Promise((r) => setTimeout(r, gapMs)) : Promise.resolve());
+
+    const readBlock = async (blk, totalBlks = 1) => {
+      const subProgress = onProgress
+        ? ({ sent, total }) => onProgress({
+            sent: blk + (total > 0 ? sent / total : 0),
+            total: totalBlks,
+          })
+        : null;
+      if (this.isWireless) {
+        return this.transport.read(W3632_CMD.READ_MACRO, 512, {
+          argByte4: ((blk & 0x07) << 4) & 0xf0,
+          maxRetries,
+          maxEmptyRetries: 1,
+          timeoutMs: fast ? 40 : 450,
+          label: `W24G_READ_MACRO_BLOCK [Blk ${blk + 1}]`,
+          ...(subProgress ? { onProgress: subProgress } : {}),
+        });
+      }
+      return this.transport.read(G5_CMD.READ_MACRO, 512 * totalBlks, {
+        subCmd: 0,
+        maxRetries: 1,
+        verifyCmd: true,
+        label: `G5_READ_MACRO_BUFFER [${512 * totalBlks}B]`,
+        ...(onProgress ? { onProgress } : {}),
+      });
+    };
+
+    const b0 = await readBlock(0, 1);
+    if (!b0 || b0.length < 4) return { macros: [], raw: b0, blocksRead: 1 };
+    const view = new DataView(b0.buffer, b0.byteOffset, b0.byteLength);
+    const firstOffset = view.getUint16(0, true);
+    if (
+      firstOffset === 0 ||
+      firstOffset === 0xffff ||
+      firstOffset < 4 ||
+      firstOffset > HW_MACRO_MAX_BYTE_LENGTH ||
+      firstOffset % 4 !== 0
+    ) {
+      return { macros: [], raw: b0, blocksRead: 1 };
+    }
+
+    const count = Math.min(64, firstOffset / 4);
+    let maxEnd = firstOffset;
+    for (let i = 0; i < count && i * 4 + 4 <= b0.length; i++) {
+      const blkOffset = view.getUint16(i * 4, true);
+      const blkLen = view.getUint16(i * 4 + 2, true);
+      if (blkLen > 0 && blkOffset >= firstOffset && blkOffset + blkLen <= HW_MACRO_MAX_BYTE_LENGTH) {
+        maxEnd = Math.max(maxEnd, blkOffset + blkLen);
+      }
+    }
+
+    const neededBlocks = Math.min(8, Math.max(1, Math.ceil(maxEnd / 512)));
+    let fullBuf = b0;
+    if (neededBlocks > 1) {
+      if (this.isWireless) {
+        fullBuf = new Uint8Array(neededBlocks * 512);
+        fullBuf.set(b0, 0);
+        for (let blk = 1; blk < neededBlocks; blk++) {
+          await pause();
+          const nextBlk = await readBlock(blk, neededBlocks);
+          fullBuf.set(nextBlk.subarray(0, 512), blk * 512);
+        }
+      } else {
+        fullBuf = await readBlock(0, neededBlocks);
+      }
+    }
+
+    const macros = decompileMacroBufferG5(fullBuf);
+    return { macros, raw: fullBuf, blocksRead: neededBlocks };
+  }
+
+  /**
+   * Reads a 378-byte planar Custom RGB group (`0x42` wireless / `0x86` wired G5).
+   */
+  async _readCustomRgbUnlocked(customGroup = 0, { maxRetries = 4, onProgress = null } = {}) {
+    const grp = Number(customGroup) % 10;
+    const fast = Boolean(this.transport?.fastTiming);
+    const buf = this.isWireless
+      ? await this.transport.read(W3632_CMD.READ_CUSTOM_RGB, HW_CUSTOM_RGB_BYTE_LENGTH, {
+          argByte4: ((grp & 0x0f) << 4) & 0xf0,
+          maxRetries,
+          maxEmptyRetries: 1,
+          timeoutMs: fast ? 40 : 450,
+          label: `W24G_READ_CUSTOM_RGB [Grp ${grp}]`,
+          ...(onProgress ? { onProgress } : {}),
+        })
+      : await this.transport.read(G5_CMD.READ_CUSTOM_RGB, HW_CUSTOM_RGB_BYTE_LENGTH, {
+          subCmd: grp,
+          maxRetries: 1,
+          verifyCmd: true,
+          label: `G5_READ_CUSTOM_RGB [Grp ${grp}]`,
+          ...(onProgress ? { onProgress } : {}),
+        });
+    const { rgbOrder } = resolveLightingMeta(this.deviceMeta);
+    return {
+      customGroup: grp,
+      customRgb: parsePlanarCustomRgb(buf, rgbOrder),
+      raw: buf,
+    };
+  }
+
+  /**
+   * Reads per-mode 7-color RGB palettes (`0x49` wireless / `0x8A` wired G5).
+   */
+  async _readPalettesUnlocked({ maxRetries = 4, onProgress = null } = {}) {
+    const meta = resolveLightingMeta(this.deviceMeta);
+    let maxSlot = meta.modeCount;
+    if (this.fwType === 2 && Array.isArray(meta.modes)) {
+      for (let m = 0; m < meta.modes.length; m++) {
+        const hw = Number(meta.modes[m]?.flags?.hw || meta.modes[m]?.hwMode || (m + 1));
+        if (hw > maxSlot) maxSlot = hw;
+      }
+    }
+    const byteLen = (maxSlot + 1) * 21;
+    const fast = Boolean(this.transport?.fastTiming);
+    const buf = this.isWireless
+      ? await this.transport.read(W3632_CMD.READ_PALETTE, byteLen, {
+          argByte4: 0x00,
+          maxRetries,
+          maxEmptyRetries: 1,
+          timeoutMs: fast ? 40 : 450,
+          label: "W24G_READ_MODE_PALETTES",
+          ...(onProgress ? { onProgress } : {}),
+        })
+      : await this.transport.read(G5_CMD.READ_PALETTE, byteLen, {
+          subCmd: 0,
+          maxRetries: 1,
+          verifyCmd: true,
+          label: "G5_READ_MODE_PALETTES",
+          ...(onProgress ? { onProgress } : {}),
+        });
+    const modePalettes = parsePaletteBuffer(buf, {
+      modes: meta.modes,
+      modeCount: meta.modeCount,
+      fwType: this.fwType,
+      rgbOrder: meta.rgbOrder,
+    });
+    return { modePalettes, raw: buf };
+  }
+
+  /**
+   * Reads the keyboard's full live onboard state — all keymap layers (`0..3`), hardware macros,
+   * active per-key Custom RGB group, and per-mode 7-color palettes — directly out of flash!
+   *
+   * Gracefully degrades if an older model/firmware does not implement these readback opcodes,
+   * returning `{ supported: false }` without throwing.
+   */
+  async readHardwareProfile({ layout = null, customGroup = 0 } = {}) {
+    return this._enqueue(async () => {
+      if (!this.transport || this.transport.mode === "rkkb" || !this.online) {
+        return { supported: false, layers: null, macros: null, customRgb: null, modePalettes: null };
+      }
+      if (layout) this.layout = layout;
+      const effLayout = this._getEffectiveLayout();
+      const fwType = this.fwType ?? 1;
+      const maxLayers = Math.min(4, Math.max(1, this.deviceMeta?.layers?.count ?? 4));
+      const fast = Boolean(this.transport.fastTiming);
+      const gapMs = fast ? 0 : 40;
+      const pause = () => (gapMs > 0 ? new Promise((r) => setTimeout(r, gapMs)) : Promise.resolve());
+
+      const totalSteps = maxLayers + 3; // layers + customRgb + macros + palettes
+      const makeStepProgress = (stepIdx, label) => ({ sent, total }) => {
+        const frac = total > 0 ? Math.min(1, Math.max(0, sent / total)) : 0;
+        const overall = Math.min(1, (stepIdx + frac) / totalSteps);
+        this._setSyncState("reading", undefined, {
+          op: "profile_read",
+          label,
+          sent: stepIdx + 1,
+          total: totalSteps,
+          progress: overall,
+          elapsedMs: Math.round(performance.now() - (this._syncStartTime || performance.now())),
+        });
+      };
+
+      // 1. Keymap layers (0..maxLayers-1). Layer 0 acts as the capability gate.
+      let layers = null;
+      const rawMatrices = [];
+      try {
+        const raw0 = await this._readLayerMatrixUnlocked(0, { onProgress: makeStepProgress(0, "keymap") });
+        const hasAnyKey = raw0.some((b) => b !== 0);
+        if (hasAnyKey) {
+          const parsed0 = parseLayerMatrixBuffer(raw0, { layer: 0, layout: effLayout, fwType, fnNotToSet: true });
+          this._cachedLayers[0] = new Uint8Array(raw0);
+          this._writtenLayers[0] = new Uint8Array(raw0);
+          rawMatrices[0] = raw0;
+          layers = [parsed0, {}, {}, {}];
+
+          for (let l = 1; l < maxLayers; l++) {
+            await pause();
+            try {
+              const rawL = await this._readLayerMatrixUnlocked(l, { onProgress: makeStepProgress(l, "keymap") });
+              this._cachedLayers[l] = new Uint8Array(rawL);
+              this._writtenLayers[l] = new Uint8Array(rawL);
+              rawMatrices[l] = rawL;
+              layers[l] = parseLayerMatrixBuffer(rawL, {
+                layer: l,
+                layout: effLayout,
+                fwType,
+                fnNotToSet: true,
+                defaultLayerBindings: parsed0,
+              });
+            } catch {
+              // Keep remaining layers usable even if one upper layer fails
+            }
+          }
+        }
+      } catch {
+        layers = null;
+      }
+
+      if (!layers) {
+        return { supported: false, layers: null, macros: null, customRgb: null, modePalettes: null };
+      }
+
+      // 2. Per-key Custom RGB (`0x42` / `0x86`)
+      let customRgb = null;
+      await pause();
+      try {
+        const rgbRes = await this._readCustomRgbUnlocked(customGroup, {
+          onProgress: makeStepProgress(maxLayers, "customRgb"),
+        });
+        customRgb = rgbRes.customRgb;
+        this._lastWrittenCustomRgb.set(rgbRes.customGroup, new Uint8Array(rgbRes.raw));
+      } catch {
+        customRgb = null;
+      }
+
+      // 3. Hardware Macros (`0x43` / `0x85`)
+      let macros = null;
+      let macroBlocksRead = 0;
+      await pause();
+      try {
+        const macRes = await this._readMacrosUnlocked({
+          onProgress: makeStepProgress(maxLayers + 1, "macro"),
+        });
+        macros = macRes.macros;
+        macroBlocksRead = macRes.blocksRead;
+        this._cachedMacros = macros.slice();
+        this._lastWrittenMacro = compileMacroBufferG5(macros);
+      } catch {
+        macros = null;
+      }
+
+      // 4. Per-mode 7-color Palettes (`0x49` / `0x8A`)
+      let modePalettes = null;
+      await pause();
+      try {
+        const palRes = await this._readPalettesUnlocked({
+          onProgress: makeStepProgress(maxLayers + 2, "palette"),
+        });
+        if (palRes.modePalettes.some(Boolean)) {
+          modePalettes = palRes.modePalettes;
+          this._cachedModePalettes = modePalettes.map((p) => (Array.isArray(p) ? p.slice() : null));
+        }
+      } catch {
+        modePalettes = null;
+      }
+
+      return {
+        supported: true,
+        layersRead: rawMatrices.filter(Boolean).length,
+        layers,
+        rawMatrices,
+        macros,
+        macroBlocksRead,
+        customRgb,
+        customGroup: Number(customGroup) % 10,
+        modePalettes,
+      };
+    }, { phase: "reading", op: "profile_read" });
+  }
+
   async _writeLayerMatrixUnlocked(layer, matrix504, label = null) {
     const l = Number(layer) & 0x03;
     if (this.transport && !equalBytes(this._writtenLayers[l], matrix504)) {
@@ -1198,9 +1511,13 @@ export class KzziHidClient {
     if (this._writtenModeColors.get(zeroIndex) === normalizedHex) return;
 
     const meta = resolveLightingMeta(this.deviceMeta);
-    const modePalettes = [];
+    const modePalettes = Array.isArray(this._cachedModePalettes)
+      ? this._cachedModePalettes.map((p) => (Array.isArray(p) ? p.slice() : null))
+      : [];
     for (const [index, color] of this._writtenModeColors) {
-      modePalettes[index] = [color, ...DEFAULT_MODE_PALETTE_7.slice(1)];
+      const base = Array.isArray(modePalettes[index]) ? modePalettes[index].slice() : DEFAULT_MODE_PALETTE_7.slice();
+      base[0] = color;
+      modePalettes[index] = base;
     }
     const buf = buildPaletteBuffer({
       modes: meta.modes,
