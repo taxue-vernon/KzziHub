@@ -254,6 +254,31 @@ class KzziMHubApp {
     this.kbCanvas = new KeyboardCanvas(this.$("keyboard-canvas-host"), this.$("key-tooltip"), {
       canTrackLiveKeys: () => !this.workbench.hidden && !this.dialog.open &&
         !this.macroPanel?.isRecording && !this.keymapPanel?.isCapturingKey,
+      resolveSlotForEvent: (event, keys) => {
+        const act = event.code ? Catalog.getActionByDomCode(event.code) : null;
+        const vk = act?.vkCode ?? event.keyCode ?? 0;
+        const profile = this.getActiveProfile();
+        const l0 = profile?.layers?.[0] || {};
+        if (vk) {
+          for (const [slotStr, binding] of Object.entries(l0)) {
+            if (binding?.type === 0x02 && binding.code1 === vk) return Number(slotStr);
+          }
+        }
+        if (event.code) {
+          const factory = keys.find((k) => k.code === event.code);
+          if (factory) return factory.slotIndex;
+        }
+        if (vk) {
+          const byVk = keys.find((k) => k.vkCode === vk);
+          if (byVk) return byVk.slotIndex;
+          const fn1Hit = keys.find((k) => {
+            const b = profile?.layers?.[1]?.[k.slotIndex] ?? k.fn1Action;
+            return b?.type === 0x02 && b.code1 === vk;
+          });
+          if (fn1Hit) return fn1Hit.slotIndex;
+        }
+        return null;
+      },
       onSelectKey: (key) => {
         this.selectedSlotIndex = key.slotIndex;
         if (this.activeTab === "keymap") this._refreshKeymapToolbar();

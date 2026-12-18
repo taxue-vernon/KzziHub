@@ -704,9 +704,12 @@ button:disabled, input:disabled, select:disabled { opacity: .46; cursor: default
 .kb-key.has-rgb::before {
   content: "";
   position: absolute;
-  inset: 1px 0 0;
+  inset: 0;
   border-radius: inherit;
-  box-shadow: 0 1px 8px 1.5px var(--rgb-glow), inset 0 -3px 3px var(--rgb-glow);
+  box-shadow:
+    0 2px 12px 2.5px var(--rgb-glow),
+    0 0 4px 1px var(--rgb-glow),
+    inset 0 -3px 5px var(--rgb-glow);
   pointer-events: none;
 }
 .kb-key.has-rgb .kb-key-top::after {

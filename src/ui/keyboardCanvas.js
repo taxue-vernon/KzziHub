@@ -157,6 +157,13 @@ export class KeyboardCanvas {
   _resolveKeyByEvent(event) {
     const keys = this.layout?.keys;
     if (!keys?.length) return null;
+    if (typeof this.callbacks.resolveSlotForEvent === "function") {
+      const customSlot = this.callbacks.resolveSlotForEvent(event, keys);
+      if (customSlot != null) {
+        const hit = keys.find((entry) => entry.slotIndex === customSlot);
+        if (hit) return hit;
+      }
+    }
     if (event.code) {
       const byCode = keys.find((entry) => entry.code === event.code);
       if (byCode) return byCode;
@@ -228,12 +235,14 @@ export class KeyboardCanvas {
       this.ripples.push({
         nx: item.nx,
         ny: item.ny,
+        rowIdx: item.rowIdx,
+        colIdx: item.colIdx,
         slotIndex,
         t0: now,
         releasedAt: held ? null : now,
         hue: this._pressHueCursor,
       });
-      if (this.ripples.length > 18) this.ripples.shift();
+      if (this.ripples.length > 24) this.ripples.shift();
     }
   }
 
@@ -476,11 +485,16 @@ export class KeyboardCanvas {
 
       chassis.appendChild(btn);
       this.keyElsBySlot.set(k.slotIndex, { btn, legendEl, subEl, key: k });
+      const nx = (rawX + rawW * 0.5 - minX) / Math.max(1, contentW);
+      const ny = (rawY + rawH * 0.5 - minY) / Math.max(1, contentH);
+      const hasMatrixRow = Number.isInteger(k.matrixIndex) && k.matrixIndex >= 0 && k.matrixIndex < 126;
       this.renderItems.push({
         key: k,
         btn,
-        nx: (rawX + rawW * 0.5 - minX) / Math.max(1, contentW),
-        ny: (rawY + rawH * 0.5 - minY) / Math.max(1, contentH),
+        nx,
+        ny,
+        rowIdx: hasMatrixRow ? (k.matrixIndex % 6) : Math.round(ny * 4),
+        colIdx: hasMatrixRow ? Math.floor(k.matrixIndex / 6) : Math.round(nx * 15),
       });
     }
 
@@ -781,7 +795,7 @@ export class KeyboardCanvas {
 
   _setRgb(item, r, g, b, intensity, tintAlpha = 0) {
     const glow = intensity > 0.005 ? `rgb(${r} ${g} ${b} / ${Math.min(1, intensity).toFixed(2)})` : "";
-    const tint = tintAlpha > 0.005 ? `rgb(${r} ${g} ${b} / ${Math.min(0.45, tintAlpha).toFixed(2)})` : "";
+    const tint = tintAlpha > 0.005 ? `rgb(${r} ${g} ${b} / ${Math.min(0.56, tintAlpha).toFixed(2)})` : "";
     const key = `${glow}|${tint}`;
     if (key === item.lastRgb) return;
     item.lastRgb = key;
@@ -799,12 +813,13 @@ export class KeyboardCanvas {
     const baseRgb = hexToRgb(state.colorHex);
     const direction = state.direction === 1 || state.direction === 3 ? -1 : 1;
     const vertical = state.direction === 2 || state.direction === 3;
-    const decaySec = Math.max(0.55, 1.35 / speed);
+    const decaySec = Math.max(0.65, 1.45 / speed);
+    const rowPeakSec = Math.max(0.18, 0.28 / Math.max(0.6, speed));
     this.ripples = this.ripples.filter((p) => {
       if (p.releasedAt == null) return true;
       const sinceRelease = (now - p.releasedAt) / 1000;
       const sinceStart = (now - p.t0) / 1000;
-      return sinceRelease < decaySec || sinceStart < decaySec;
+      return sinceRelease < decaySec + rowPeakSec || sinceStart < decaySec + rowPeakSec;
     });
 
     for (let index = 0; index < this.renderItems.length; index++) {
@@ -860,38 +875,54 @@ export class KeyboardCanvas {
           let dominantWeight = 0;
           let dominantHue = hue;
           for (const press of this.ripples) {
-            const waveAge = Math.max(0, (now - press.t0) / 1000) * speed;
+            const elapsedSec = Math.max(0, (now - press.t0) / 1000);
+            const waveAge = elapsedSec * speed;
             const releaseAge = press.releasedAt == null ? 0 : Math.max(0, (now - press.releasedAt) / 1000);
             const holdFade = Math.max(0, 1 - releaseAge / decaySec);
-            const waveFade = Math.max(0, 1 - waveAge / 1.25);
+            const waveFade = Math.max(0, 1 - waveAge / 1.4);
             const sameKey = item.key.slotIndex === press.slotIndex;
+
             if (kind === "shadow") {
+              // 踏雪无痕 (Shadow Disappear): keyboard stays lit, pressed key dims then recovers smoothly.
               if (sameKey) {
                 const dim = press.releasedAt == null ? 1 : holdFade;
                 energy = Math.min(energy, 1 - dim);
               }
               continue;
             }
+
             let hit = 0;
             let pressHue = press.hue;
             if (kind === "flash_away") {
-              hit = sameKey ? (press.releasedAt == null ? 1 : holdFade) : 0;
-            } else if (kind === "ripple") {
-              const radius = Math.hypot(x - press.nx, (y - press.ny) * 0.55);
-              const ring = falloff(radius - waveAge * 0.9, 0.19) * waveFade;
-              const center = sameKey && press.releasedAt == null ? 1 : 0;
-              hit = Math.max(ring, center);
-              pressHue = (press.hue + radius * 160) % 360;
-            } else if (kind === "reaction") {
-              const sameRow = Math.abs(y - press.ny) < 0.095;
+              // 一触即发 (Flash Away on KZZI K68): lights up the ENTIRE hardware LED row of the pressed key,
+              // bursting rapidly outward from the pressed key across the full row, then fading out smoothly!
+              const sameRow = item.rowIdx === press.rowIdx;
               if (sameRow) {
                 const dx = Math.abs(x - press.nx);
-                const sweep = falloff(dx - waveAge * 1.15, 0.22) * waveFade;
-                const center = sameKey && press.releasedAt == null ? 1 : 0;
-                hit = Math.max(sweep, center);
-                pressHue = (press.hue + dx * 140) % 360;
+                // Rapid outward expansion (~140ms to reach both ends of the row) so the full row ignites together
+                const reach = Math.min(1.25, elapsedSec * (4.6 * Math.max(0.65, speed)));
+                const frontRamp = dx <= reach ? 1 : Math.max(0, 1 - (dx - reach) / 0.14);
+                const fadeStartMs = press.releasedAt == null
+                  ? Infinity
+                  : Math.max(press.releasedAt, press.t0 + rowPeakSec * 1000);
+                const rowDecay = Number.isFinite(fadeStartMs)
+                  ? Math.max(0, 1 - Math.max(0, (now - fadeStartMs) / 1000) / decaySec)
+                  : 1;
+                hit = frontRamp * rowDecay;
+                pressHue = (press.hue + dx * 75) % 360;
               }
+            } else if (kind === "ripple") {
+              // 涟漪扩散 (Ripples Shining): 2D concentric wave radiating outward across all rows & columns.
+              const radius = Math.hypot(x - press.nx, (y - press.ny) * 0.52);
+              const ring = falloff(radius - waveAge * 1.12, 0.25) * waveFade;
+              const center = sameKey ? (press.releasedAt == null ? 1 : holdFade * 0.85) : 0;
+              hit = Math.max(ring, center);
+              pressHue = (press.hue + radius * 210) % 360;
+            } else if (kind === "reaction") {
+              // 如影随形 (Reaction): pressed key lights up instantly and smoothly trails/fades after release.
+              hit = sameKey ? (press.releasedAt == null ? 1 : holdFade) : 0;
             }
+
             if (hit > dominantWeight) {
               dominantWeight = hit;
               dominantHue = pressHue;
@@ -900,7 +931,7 @@ export class KeyboardCanvas {
           }
           if (kind !== "shadow" && dominantWeight > 0) {
             hue = dominantHue;
-            reactiveTint = dominantWeight * 0.30;
+            reactiveTint = dominantWeight * 0.46;
           }
           break;
         }
@@ -964,11 +995,11 @@ export class KeyboardCanvas {
 
       const rgb = state.rainbow ? hsvToRgb(hue, 0.89, 1) : baseRgb;
       const isReactive = ["flash_away", "ripple", "reaction"].includes(state.effectKind);
-      const glowScale = isReactive ? 0.88 : (isHeld ? 0.92 : 0.62);
+      const glowScale = isReactive ? 0.98 : (isHeld ? 0.94 : 0.62);
       const finalEnergy = isHeld && !isReactive && state.effectKind !== "shadow" ? Math.max(energy, 0.95) : energy;
       const tint = isReactive
         ? reactiveTint * brightness
-        : (isHeld && state.effectKind !== "shadow" ? 0.20 * brightness : 0);
+        : (isHeld && state.effectKind !== "shadow" ? 0.24 * brightness : 0);
       this._setRgb(item, ...rgb, brightness * finalEnergy * glowScale, tint);
     }
   }
