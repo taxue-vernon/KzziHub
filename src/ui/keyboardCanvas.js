@@ -35,6 +35,15 @@ function hexToRgb(hex) {
 const wrap = (value, length = 1) => ((value % length) + length) % length;
 const falloff = (distance, width) => Math.max(0, 1 - Math.abs(distance) / width);
 const TAU = 2 * Math.PI;
+// Calibrated KZZI K68 hardware speed multipliers (level 1 = slowest, 4 = K68 default/fastest, 5 = Fw=0 max)
+const HW_SPEED_FACTORS = Object.freeze([0.35, 0.45, 0.62, 0.80, 1.00, 1.22]);
+// 7-color breathing cycle stepped cleanly at the dark valley between breaths (matching K68 rainbow breathing)
+const BREATH_RAINBOW_HUES = Object.freeze([0, 32, 58, 128, 185, 228, 288]);
+
+function resolveHwSpeedFactor(speedLevel) {
+  const idx = Math.max(1, Math.min(5, Math.round(Number(speedLevel ?? 4))));
+  return HW_SPEED_FACTORS[idx] ?? 1.0;
+}
 
 const MODIFIER_VKS = new Set([
   0x08, 0x09, 0x0d, 0x14, 0x1b, 0x20,
@@ -77,9 +86,11 @@ export class KeyboardCanvas {
       isOff: false,
     };
     this.customRgbByMatrix = new Map(); // matrixIndex -> '#rrggbb'
-    this.ripples = []; // [{ nx, ny, slotIndex, t0, releasedAt, hue }]
+    this.ripples = []; // [{ nx, ny, rowIdx, colIdx, slotIndex, t0, releasedAt, hue }]
     this.pressedSlots = new Set();
     this._pressHueCursor = 195;
+    this._animTime = 0;
+    this._lastFrameMs = null;
     this.devMode = false;
 
     // Key DOM element cache
@@ -136,8 +147,15 @@ export class KeyboardCanvas {
     this.refreshSelectionStyles();
   }
 
-  setLightingState(next) {
+  setLightingState(next, { resetPhase = false } = {}) {
     Object.assign(this.lightingState, next);
+    if (resetPhase) this.resetLightingPhase();
+  }
+
+  resetLightingPhase(now = performance.now()) {
+    this._animTime = 0;
+    this._lastFrameMs = now;
+    this.ripples = [];
   }
 
   setCustomRgbMap(mapOrObj) {
@@ -808,13 +826,18 @@ export class KeyboardCanvas {
     if (!this.renderItems.length) return;
     const state = this.lightingState;
     const brightness = Math.max(0, Math.min(1, state.brightness / 4));
-    const speed = 0.25 + state.speed * 0.32;
-    const t = this.reducedMotion.matches ? 0 : now / 1000 * speed;
+    const speedFactor = resolveHwSpeedFactor(state.speed);
+    const dtSec = this._lastFrameMs == null ? 0 : Math.min(0.1, Math.max(0, (now - this._lastFrameMs) / 1000));
+    this._lastFrameMs = now;
+    if (!this.reducedMotion.matches) {
+      this._animTime += dtSec * speedFactor;
+    }
+    const t = this.reducedMotion.matches ? 0 : this._animTime;
     const baseRgb = hexToRgb(state.colorHex);
     const direction = state.direction === 1 || state.direction === 3 ? -1 : 1;
     const vertical = state.direction === 2 || state.direction === 3;
-    const decaySec = Math.max(0.65, 1.45 / speed);
-    const rowPeakSec = Math.max(0.18, 0.28 / Math.max(0.6, speed));
+    const decaySec = Math.max(0.75, 1.05 / speedFactor);
+    const rowPeakSec = Math.max(0.16, 0.22 / Math.max(0.55, speedFactor));
     this.ripples = this.ripples.filter((p) => {
       if (p.releasedAt == null) return true;
       const sinceRelease = (now - p.releasedAt) / 1000;
@@ -851,35 +874,51 @@ export class KeyboardCanvas {
       const axis = vertical ? y : x;
       const distance = Math.hypot(x - 0.5, y - 0.5);
       const angle = Math.atan2(y - 0.5, x - 0.5);
-      let hue = axis * 320 - t * 120 * direction;
+      let hue = axis * 320 - t * 95 * direction;
       let energy = 1;
       let reactiveTint = 0;
       switch (state.effectKind) {
         case "steady":
-          hue = t * 85;
+          // 常亮模式 (Fixed On): calm ~14s spectrum cycle when Rainbow is on, pure solid in Single Color.
+          hue = t * 26;
           break;
-        case "breathing":
-          hue = t * 52;
-          energy = 0.08 + 0.92 * (0.5 - 0.5 * Math.cos(t * 3.5));
+        case "breathing": {
+          // 呼吸模式 (Respire): calm ~3.4s cycle at speed 4 (up to ~7.5s at speed 1) starting from dark inhale,
+          // with a brief dark rest between breaths where rainbow mode cleanly steps to the next solid color.
+          const breathPeriod = 3.4;
+          const activeFrac = 0.86;
+          const cyclePos = wrap(t / breathPeriod);
+          const breathIdx = Math.floor(Math.max(0, t) / breathPeriod);
+          hue = BREATH_RAINBOW_HUES[breathIdx % BREATH_RAINBOW_HUES.length];
+          if (cyclePos < activeFrac) {
+            energy = Math.sin((cyclePos / activeFrac) * Math.PI) ** 1.45;
+          } else {
+            energy = 0;
+          }
           break;
+        }
         case "rainbow_wave":
-          hue += y * 65;
-          energy = 0.72 + 0.28 * Math.sin(axis * TAU - t * 3.6);
+          // 梦幻彩虹 (Rainbow): smooth ~3.8s horizontal rainbow wave.
+          hue = axis * 320 + y * 55 - t * 95 * direction;
+          energy = 0.80 + 0.20 * Math.sin(axis * TAU - t * 1.9);
           break;
         case "flash_away":
         case "ripple":
         case "shadow":
         case "reaction": {
           const kind = state.effectKind;
+          if (kind === "shadow") {
+            hue = axis * 240 - t * 42 * direction;
+          }
           energy = kind === "shadow" ? 1 : 0;
           let dominantWeight = 0;
           let dominantHue = hue;
           for (const press of this.ripples) {
             const elapsedSec = Math.max(0, (now - press.t0) / 1000);
-            const waveAge = elapsedSec * speed;
+            const waveAge = elapsedSec * speedFactor;
             const releaseAge = press.releasedAt == null ? 0 : Math.max(0, (now - press.releasedAt) / 1000);
             const holdFade = Math.max(0, 1 - releaseAge / decaySec);
-            const waveFade = Math.max(0, 1 - waveAge / 1.4);
+            const waveFade = Math.max(0, 1 - waveAge / 1.35);
             const sameKey = item.key.slotIndex === press.slotIndex;
 
             if (kind === "shadow") {
@@ -895,12 +934,11 @@ export class KeyboardCanvas {
             let pressHue = press.hue;
             if (kind === "flash_away") {
               // 一触即发 (Flash Away on KZZI K68): lights up the ENTIRE hardware LED row of the pressed key,
-              // bursting rapidly outward from the pressed key across the full row, then fading out smoothly!
+              // bursting rapidly outward from the pressed key across the full row, then fading out smoothly.
               const sameRow = item.rowIdx === press.rowIdx;
               if (sameRow) {
                 const dx = Math.abs(x - press.nx);
-                // Rapid outward expansion (~140ms to reach both ends of the row) so the full row ignites together
-                const reach = Math.min(1.25, elapsedSec * (4.6 * Math.max(0.65, speed)));
+                const reach = Math.min(1.25, elapsedSec * (5.2 * Math.max(0.55, speedFactor)));
                 const frontRamp = dx <= reach ? 1 : Math.max(0, 1 - (dx - reach) / 0.14);
                 const fadeStartMs = press.releasedAt == null
                   ? Infinity
@@ -914,7 +952,7 @@ export class KeyboardCanvas {
             } else if (kind === "ripple") {
               // 涟漪扩散 (Ripples Shining): 2D concentric wave radiating outward across all rows & columns.
               const radius = Math.hypot(x - press.nx, (y - press.ny) * 0.52);
-              const ring = falloff(radius - waveAge * 1.12, 0.25) * waveFade;
+              const ring = falloff(radius - waveAge * 1.05, 0.25) * waveFade;
               const center = sameKey ? (press.releasedAt == null ? 1 : holdFade * 0.85) : 0;
               hit = Math.max(ring, center);
               pressHue = (press.hue + radius * 210) % 360;
@@ -936,57 +974,67 @@ export class KeyboardCanvas {
           break;
         }
         case "raindrops": {
+          // 雨中漫步 (Raindrops): calm falling streaks (~2.8s drop cycle at speed 4).
           const column = Math.round(x * 15);
-          const head = wrap(t * (0.65 + (column % 4) * 0.09) + column * 0.637, 1.65) - 0.3;
-          energy = 0.055 + 0.945 * Math.max(0, 1 - wrap(head - y + 0.05, 1.65) / 0.48);
-          hue = column * 39 + t * 32;
+          const head = wrap(t * (0.48 + (column % 4) * 0.06) + column * 0.637, 1.65) - 0.3;
+          energy = 0.04 + 0.96 * Math.max(0, 1 - wrap(head - y + 0.05, 1.65) / 0.46);
+          hue = column * 39 + t * 22;
           break;
         }
         case "roulette":
-          hue = angle * 180 / Math.PI - t * 190 * direction;
-          energy = 0.13 + 0.87 * falloff(wrap(hue + 180, 360) - 180, 123);
+          // 彩虹轮盘 (Rainbow Wheel): ~3.0s smooth revolution around center.
+          hue = angle * 180 / Math.PI - t * 120 * direction;
+          energy = 0.14 + 0.86 * falloff(wrap(hue + 180, 360) - 180, 123);
           break;
         case "stars": {
+          // 繁星点点 (Stars Twinkle): calm twinkling starlight (~2.5-4.5s gentle shimmer).
           const seed = wrap(Math.sin(index * 12.9898) * 43758.5453);
-          hue = seed * 360 + t * 35;
-          energy = 0.08 + 0.92 * Math.max(0, Math.sin(t * (3 + seed * 5) + index * 2.41)) ** 6;
+          hue = seed * 360 + t * 24;
+          energy = 0.06 + 0.94 * Math.max(0, Math.sin(t * (1.4 + seed * 1.8) + index * 2.41)) ** 4;
           break;
         }
         case "snake": {
+          // 川流不息 (Retro Snake): ~15 keys/sec serpentine marquee (~4.5s full board).
           const size = this.renderItems.length;
-          const lag = wrap(t * 19 - item.snakeIndex * direction, size);
-          hue = item.snakeIndex * 15 - t * 95;
-          energy = 0.035 + 0.965 * Math.max(0, 1 - lag / 11) ** 1.6;
+          const lag = wrap(t * 15 - item.snakeIndex * direction, size);
+          hue = item.snakeIndex * 15 - t * 55;
+          energy = 0.03 + 0.97 * Math.max(0, 1 - lag / 12) ** 1.6;
           break;
         }
         case "stream":
-          hue += y * 100 + Math.sin(y * 6 - t * 2) * 60;
-          energy = 0.14 + 0.86 * (0.5 + 0.5 * Math.sin(axis * 10 - t * 5 * direction + y * 4)) ** 1.6;
+          // 随波逐流 (Neon Stream): K68 factory default ~3.2s diagonal flowing wave.
+          hue = axis * 300 - t * 112 * direction + y * 95 + Math.sin(y * 5 - t * 1.4) * 50;
+          energy = 0.16 + 0.84 * (0.5 + 0.5 * Math.sin(axis * 8 - t * 2.6 * direction + y * 3.5)) ** 1.5;
           break;
         case "sine": {
-          const center = 0.5 + Math.sin(x * TAU - t * 4 * direction) * 0.38;
+          // 正弦光波 (Sine Wave): ~2.6s rolling sine wave ribbon.
+          const center = 0.5 + Math.sin(x * TAU - t * 2.4 * direction) * 0.38;
           energy = 0.06 + 0.94 * falloff(y - center, 0.36);
           break;
         }
         case "scan": {
-          const head = 1 - Math.abs(wrap(t * 1.4 - 0.5, 2) - 1);
-          energy = 0.06 + 0.94 * falloff(x - head, 0.2);
+          // 左右扫描 (Retinue Scanning): ~2.4s smooth left-right-left scan bar.
+          const head = 1 - Math.abs(wrap(t * 0.84 - 0.5, 2) - 1);
+          energy = 0.06 + 0.94 * falloff(x - head, 0.22);
           hue = head * 340;
           break;
         }
         case "windmill": {
-          const rotation = angle - t * 2.8 * direction;
+          // 旋转风车 (Rotating Windmill): ~3.4s smooth 4-blade pinwheel.
+          const rotation = angle - t * 1.85 * direction;
           hue = rotation * 180 / Math.PI + distance * 180;
           energy = 0.12 + 0.88 * (0.5 + 0.5 * Math.cos(4 * rotation)) ** 2;
           break;
         }
         case "waterfall":
-          hue = (y - t * 0.9) * 320 + Math.sin(x * TAU) * 28;
-          energy = 0.35 + 0.65 * (0.5 + 0.5 * Math.cos(y * 11 - t * 7 + x * 3));
+          // 七彩瀑布 (Colorful Waterfall): ~2.6s vertical cascading rainbow.
+          hue = (y - t * 0.55) * 320 + Math.sin(x * TAU) * 28;
+          energy = 0.35 + 0.65 * (0.5 + 0.5 * Math.cos(y * 10 - t * 3.0 + x * 3));
           break;
         case "blossom": {
-          const bloom = wrap(t * 0.78 + 0.34) * 0.95;
-          const petals = 0.055 * Math.cos(angle * 6 + t * 2);
+          // 花开富贵 (Blossoming): ~2.8s expanding floral petals from center.
+          const bloom = wrap(t * 0.36 + 0.05) * 0.95;
+          const petals = 0.055 * Math.cos(angle * 6 + t * 1.3);
           energy = 0.08 + 0.92 * falloff(distance - bloom - petals, 0.26);
           hue = angle * 180 / Math.PI + bloom * 320;
           break;
@@ -999,7 +1047,9 @@ export class KeyboardCanvas {
       const finalEnergy = isHeld && !isReactive && state.effectKind !== "shadow" ? Math.max(energy, 0.95) : energy;
       const tint = isReactive
         ? reactiveTint * brightness
-        : (isHeld && state.effectKind !== "shadow" ? 0.24 * brightness : 0);
+        : (state.effectKind === "breathing"
+            ? energy * 0.18 * brightness
+            : (isHeld && state.effectKind !== "shadow" ? 0.24 * brightness : 0));
       this._setRgb(item, ...rgb, brightness * finalEnergy * glowScale, tint);
     }
   }

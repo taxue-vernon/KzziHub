@@ -219,6 +219,9 @@ class KzziMHubApp {
     this.autoRetryTimer = null;
     this.userDisconnected = false;
     this.hardwareSynced = false;
+    this._lightingSyncSeq = 0;
+    this._lightingPendingCommit = false;
+    this._lightingApplyTimer = null;
     this.tabId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2);
     this.tabLocked = false;
     this.isPrimaryTab = false;
@@ -768,6 +771,8 @@ class KzziMHubApp {
     clearTimeout(this.autoRetryTimer);
     this.baselineReady = false;
     this.hardwareSynced = false;
+    this._lightingPendingCommit = false;
+    clearTimeout(this._lightingApplyTimer);
     this.writeConfirmation = null;
     clearTimeout(this.confirmationTimer);
     this._renderSync();
@@ -1226,12 +1231,35 @@ class KzziMHubApp {
     }
     if (patch.colorHex) Object.assign(profile.lighting, { colorEdited: true, colorSlot: 0 });
     rememberLightingMode(profile, modes);
-    this._syncCanvasLighting();
+    const liveReady = this.protocol.isLiveHid && this.protocol.telemetry.online && this.baselineReady;
+    const resetPhase = switching || patch.rainbow !== undefined || patch.direction !== undefined;
+    const reqId = ++this._lightingSyncSeq;
+    clearTimeout(this._lightingApplyTimer);
+    if (liveReady) {
+      // Keep UI controls responsive immediately, but hold canvas animation switch until HID packets
+      // finish ACK'ing so the webpage starts in phase with the physical keyboard lighting up!
+      this._lightingPendingCommit = true;
+      this._syncCanvasLighting({ panelOnly: true });
+    } else {
+      this._lightingPendingCommit = false;
+      this._syncCanvasLighting({ resetPhase });
+    }
     this._persist();
     const combined = { ...(!switching && this.pending.get("lighting")?.patch), ...patch };
     if (combined.colorHex) combined.colorSlot = 0;
     if (switching && mode.isCustom) combined.customRgb = new Map(profile.customRgb);
-    this._queueSave("lighting", () => this.protocol.writeLighting(combined, mode), delay, combined);
+    this._queueSave("lighting", async () => {
+      await this.protocol.writeLighting(combined, mode);
+      if (this.protocol.isLiveHid && reqId === this._lightingSyncSeq) {
+        const hwApplyMs = this.protocol.transportType === "usb" ? 18 : 28;
+        clearTimeout(this._lightingApplyTimer);
+        this._lightingApplyTimer = setTimeout(() => {
+          if (reqId !== this._lightingSyncSeq) return;
+          this._lightingPendingCommit = false;
+          this._syncCanvasLighting({ resetPhase });
+        }, hwApplyMs);
+      }
+    }, delay, combined);
   }
 
   _changeSettings(delta) {
@@ -1422,11 +1450,18 @@ class KzziMHubApp {
     }
   }
 
-  _syncCanvasLighting() {
+  _syncCanvasLighting({ resetPhase = false, panelOnly = false } = {}) {
     const prof = this.getActiveProfile();
     this.lightingPanel.setState({ device: this.getActiveDevice(), lighting: prof.lighting });
     this.kbCanvas.setPainterTool(this.lightingPanel.painterTool, this.lightingPanel.paintColorHex);
     const modeDef = this.lightingPanel.getActiveModeDef();
+    if (panelOnly) {
+      this.kbCanvas.setMode(
+        this.activeTab === "lighting" ? "lighting" : "keymap",
+        this.activeTab === "lighting" && Boolean(modeDef.isCustom)
+      );
+      return;
+    }
     const vis = inferModeVisualMeta(modeDef);
 
     this.kbCanvas.setCustomRgbMap(prof.customRgb);
@@ -1440,7 +1475,7 @@ class KzziMHubApp {
       colorHex: prof.lighting.colorHex,
       isCustom: Boolean(modeDef.isCustom),
       isOff: Boolean(modeDef.isOff) || prof.lighting.brightness <= 0,
-    });
+    }, { resetPhase });
     this.kbCanvas.setMode(
       this.activeTab === "lighting" ? "lighting" : "keymap",
       this.activeTab === "lighting" && Boolean(modeDef.isCustom)
@@ -1625,7 +1660,7 @@ class KzziMHubApp {
       button.classList.toggle("active", active);
       button.setAttribute("aria-pressed", String(active));
     }
-    this._syncCanvasLighting();
+    this._syncCanvasLighting({ panelOnly: this._lightingPendingCommit });
     this._refreshAllKeyViews();
     if (tab === "keymap") this.keymapPanel.renderPanel();
     if (tab === "lighting") {
